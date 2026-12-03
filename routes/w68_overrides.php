@@ -4025,3 +4025,71 @@ foreach ([
         }
     }
 }
+
+/*
+|--------------------------------------------------------------------------
+| Paid Invoices Report (Sales Order & Purchase Order) overrides
+|--------------------------------------------------------------------------
+|
+| W68_PAID_INVOICE_REPORT_20261203
+| Replaces the Inventory Reports page functionality across Admin, Regular,
+| and Special roles with a Paid Invoices Report for Sales Orders & POs,
+| supporting Annual / From-To / As-Of filtering, multi-customer/supplier
+| selection, salesman filtering, print view, and Excel export.
+|
+*/
+foreach ([
+    ['prefix' => 'admin', 'types' => null],
+    ['prefix' => 'regular', 'types' => [2, 3, 6]],
+    ['prefix' => 'special', 'types' => [2, 3]],
+] as $pirRole) {
+    $prefix = $pirRole['prefix'];
+    $defaults = $pirRole['types'] !== null
+        ? ['allowed_types' => $pirRole['types']]
+        : [];
+
+    $pirEndpoints = [
+        [
+            'methods' => ['GET'],
+            'uri' => "/{$prefix}/reports/paid-invoices/customers",
+            'name' => "{$prefix}.paid-invoices.customers",
+            'method' => 'customers',
+        ],
+        [
+            'methods' => ['GET'],
+            'uri' => "/{$prefix}/reports/paid-invoices/agents",
+            'name' => "{$prefix}.paid-invoices.agents",
+            'method' => 'agents',
+        ],
+        [
+            'methods' => ['GET'],
+            'uri' => "/{$prefix}/reports/paid-invoices/suppliers",
+            'name' => "{$prefix}.paid-invoices.suppliers",
+            'method' => 'suppliers',
+        ],
+        [
+            'methods' => ['GET', 'POST'],
+            'uri' => "/{$prefix}/reports/paid-invoices/data",
+            'name' => "{$prefix}.paid-invoices.data",
+            'method' => 'data',
+        ],
+        [
+            'methods' => ['GET', 'POST'],
+            'uri' => "/{$prefix}/reports/paid-invoices/export-excel",
+            'name' => "{$prefix}.paid-invoices.export-excel",
+            'method' => 'exportExcel',
+        ],
+    ];
+
+    foreach ($pirEndpoints as $endpoint) {
+        $route = Route::match(
+            $endpoint['methods'],
+            $endpoint['uri'],
+            [\App\Http\Controllers\PaidInvoiceReportController::class, $endpoint['method']]
+        )->name($endpoint['name']);
+
+        if ($defaults !== []) {
+            $route->defaults('allowed_types', $defaults['allowed_types']);
+        }
+    }
+}
