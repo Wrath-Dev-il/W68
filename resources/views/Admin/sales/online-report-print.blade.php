@@ -33,8 +33,11 @@
         .row-label { text-align: center; font-weight: bold; background: #f0f0f0; }
         .note-section { page-break-inside: auto; }
         @page {
-            size: Letter portrait;
-            margin: 0.5cm 1cm 0.5cm 1cm;
+            size: 8.5in 11in portrait;
+            margin-top: 0.5cm;
+            margin-bottom: 5.3in;
+            margin-left: 1cm;
+            margin-right: 1cm;
         }
         .stock-summary {
             display: flex;
@@ -92,17 +95,6 @@
             .item-inner {
                 page-break-inside: avoid;
                 break-inside: avoid;
-            }
-
-            /*
-             * W68_ONLINE_REPORT_TWO_CARDS_PER_PRINT_PAGE_20261021
-             * Each item-block contains two product cards side-by-side.
-             * Keep the first pair under the half-page order report, then force
-             * every following pair onto a fresh printed page.
-             */
-            .w68-item-pair-new-print-page {
-                break-before: page !important;
-                page-break-before: always !important;
             }
         }
     </style>
@@ -253,7 +245,7 @@ foreach ($note['items'] as $item) {
     $_lComp = $localBalanceStocks[$_lPid] ?? 0;
     $_lOnline = $onlineBalanceStocks[$_lPid] ?? null;
 @endphp
-<div class="item-block {{ $pairIndex > 0 ? 'w68-item-pair-new-print-page' : '' }}">
+<div class="item-block">
 <div class="item-inner">
 <div class="side">
     <div class="detail-row"><span class="lbl">PART NUMBER:</span> <span style="color:red">{{ $_lPn }}</span></div>
@@ -413,7 +405,7 @@ function saveAsPDF() {
     btn.disabled = true;
     const element = document.getElementById('printable-content');
     const opt = {
-        margin: [0.2, 0.35, 0.2, 0.35],
+        margin: [0.2, 0.35, 5.3, 0.35],
         filename: 'Online-Report-{{ $note["sales_number"] ?? "report" }}.pdf',
         image: { type: 'jpeg', quality: 0.98 },
         html2canvas: { scale: 2, useCORS: true, logging: false, allowTaint: true, backgroundColor: '#ffffff', foreignObjectRendering: false, windowHeight: element.scrollHeight },

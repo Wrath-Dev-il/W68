@@ -57,17 +57,7 @@
             .no-print { display: none !important; }
             .note-section { page-break-inside: auto; }
             .item-block { page-break-inside: avoid; break-inside: avoid; }
-
-            /*
-             * W68_ONLINE_REPORT_TWO_CARDS_PER_PRINT_PAGE_20261021
-             * Each item-block contains two product cards side-by-side.
-             * Keep the first pair under the half-page order report, then force
-             * every following pair onto a fresh printed page.
-             */
-            .w68-item-pair-new-print-page {
-                break-before: page !important;
-                page-break-before: always !important;
-            }
+            .item-inner { page-break-inside: avoid; break-inside: avoid; }
         }
     </style>
 </head>
@@ -225,7 +215,7 @@ unset($item);
     $_lComp = $localBalanceStocks[$_lPid] ?? 0;
     $_lOnline = $onlineBalanceStocks[$_lPid] ?? null;
 @endphp
-<div class="item-block {{ $pairIndex > 0 ? 'w68-item-pair-new-print-page' : '' }}">
+<div class="item-block">
 <div class="item-inner">
 <div class="side">
     <div class="detail-row"><span class="lbl">PART NUMBER:</span> <span style="color:red">{{ $_lPn }}</span></div>
@@ -372,12 +362,12 @@ function saveAsPDF() {
     btn.disabled = true;
     const element = document.getElementById('printable-content');
     const opt = {
-        margin: [3, 3, 3, 3],
+        margin: [0.2, 0.35, 5.3, 0.35],
         filename: 'Online-Report-{{ $note["sales_number"] ?? "report" }}.pdf',
         image: { type: 'jpeg', quality: 0.98 },
         html2canvas: { scale: 2, useCORS: true, logging: false, allowTaint: true, backgroundColor: '#ffffff', foreignObjectRendering: false, windowHeight: element.scrollHeight },
-        jsPDF: { unit: 'in', format: [5.5, 8.5], orientation: 'portrait' },
-        pagebreak: { mode: ['css', 'legacy'] }
+        jsPDF: { unit: 'in', format: 'letter', orientation: 'portrait' },
+        pagebreak: { mode: ['css', 'legacy'], avoid: ['.item-block', '.item-inner', 'tr'] }
     };
     html2pdf().set(opt).from(element).save();
     setTimeout(() => { btn.innerHTML = 'Save as PDF'; btn.disabled = false; }, 1500);
