@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\SalesOrder;
+use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -22,8 +23,12 @@ class SalesOrderLedgerReconciliationService
         }
 
         $items = $so->items()->orderBy('id')->get();
-        $existingRows = $this->candidateRows($so);
+        $existingRows = $this->candidateRows($so, $items);
         $unmatchedIds = $existingRows->pluck('id')->map(fn ($id) => (int) $id)->flip();
+        $soCreatedAt = !empty($so->created_at) ? Carbon::parse($so->created_at) : now();
+        $ledgerDate = $soCreatedAt->format('Y-m-d');
+        $ledgerCreatedAt = $soCreatedAt->format('Y-m-d H:i:s');
+        $updatedAt = now();
 
         $affectedProductIds = $existingRows->pluck('product_id')
             ->merge($items->pluck('product_id'))
@@ -48,40 +53,50 @@ class SalesOrderLedgerReconciliationService
                 continue;
             }
 
-            $payload = [
+            $basePayload = [
                 'product_id' => (int) $item->product_id,
                 'customer_id' => $so->customer_id ? (int) $so->customer_id : null,
                 'supplier_id' => null,
-                'source_type' => SalesOrderLedgerService::SOURCE_TYPE,
-                'source_id' => (int) $so->id,
                 'source_item_id' => (int) $item->id,
                 'processed_actual_qty' => $movementOut,
-                'idempotency_key' => 'sales_order:' . $so->id . ':item:' . $item->id,
-                'transaction_type' => 'OUT',
-                'transaction_number' => (string) ($so->order_number ?? ''),
+                'date' => $ledgerDate,
                 'reference_number' => (string) ($so->invoice_numbers ?? ''),
                 'entity_name' => (string) ($so->customer_name ?? ''),
                 'quantity_in' => 0,
                 'quantity_out' => $movementOut,
                 'oum' => trim((string) ($item->oum ?? '')) ?: 'PCS',
                 'price' => (float) ($item->unit_price ?? 0),
+                'created_at' => $ledgerCreatedAt,
+                'updated_at' => $updatedAt,
+            ];
+
+            $payload = $basePayload + [
+                'source_type' => SalesOrderLedgerService::SOURCE_TYPE,
+                'source_id' => (int) $so->id,
+                'idempotency_key' => 'sales_order:' . $so->id . ':item:' . $item->id,
+                'transaction_type' => 'OUT',
+                'transaction_number' => (string) ($so->order_number ?? ''),
                 'cost' => 0,
                 'remarks' => 'Sales Order Processing - reconciled from saved invoice item',
-                'updated_at' => now(),
             ];
 
             if ($row) {
-                // Preserve the original movement date/time for an existing
-                // invoice line; only the business values are corrected.
+                $isOnlineReportRow = in_array(
+                    strtolower(trim((string) ($row->source_type ?? ''))),
+                    ['online_report', 'online-report'],
+                    true
+                );
+
+                // Keep online_report ownership metadata intact if an online invoice
+                // is edited via Edit Sales Order, while syncing business values and
+                // the updated invoice date / created_at timestamp.
                 DB::connection('ledger')->table('product_ledgers')
                     ->where('id', $row->id)
-                    ->update($payload);
+                    ->update($isOnlineReportRow ? $basePayload : $payload);
                 $unmatchedIds->forget((int) $row->id);
                 $updated++;
             } else {
-                $payload['date'] = now()->toDateString();
                 $payload['balance_stock'] = 0;
-                $payload['created_at'] = now();
                 DB::connection('ledger')->table('product_ledgers')->insert($payload);
                 $created++;
             }
@@ -114,16 +129,28 @@ class SalesOrderLedgerReconciliationService
         ];
     }
 
-    private function candidateRows(SalesOrder $so): Collection
+    private function candidateRows(SalesOrder $so, Collection $items): Collection
     {
         $invoice = trim((string) ($so->invoice_numbers ?? ''));
+        $itemIds = $items->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
+            ->values()
+            ->all();
 
         return DB::connection('ledger')->table('product_ledgers')
-            ->where(function ($query) use ($so, $invoice) {
+            ->where(function ($query) use ($so, $invoice, $itemIds) {
                 $query->where(function ($sourceQuery) use ($so) {
                     $sourceQuery->whereIn('source_type', ['sales_order', 'sales-order'])
                         ->where('source_id', $so->id);
                 });
+
+                if ($itemIds !== []) {
+                    $query->orWhere(function ($onlineQuery) use ($itemIds) {
+                        $onlineQuery->whereIn('source_type', ['online_report', 'online-report'])
+                            ->whereIn('source_item_id', $itemIds);
+                    });
+                }
 
                 // Legacy fallback: only the same sales number + exact invoice,
                 // so another invoice from the same Sales Note is never touched.
