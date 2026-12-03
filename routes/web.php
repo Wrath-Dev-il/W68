@@ -26,7 +26,6 @@ use App\Http\Controllers\PayableChequeVoucherController;
 use App\Http\Controllers\ShopeeWebhookController;
 use App\Http\Controllers\DeveloperInventoryControlController;
 use App\Http\Controllers\CustomerPortalAccessController;
-use App\Http\Controllers\PaidInvoiceReportController;
 use App\Support\W68PricelistUrl;
 use App\Support\ProductPricelistCodeFields;
 
@@ -44,13 +43,6 @@ Route::match(['GET', 'POST'], '/purchase/purchase-note/verify-password', [Purcha
 Route::match(['GET', 'POST'], '/regular/purchase/purchase-note/verify-password', [PurchaseNoteController::class, 'verifyPassword'])->name('regular.purchase.note.verify-password');
 Route::match(['GET', 'POST'], '/special/purchase/purchase-note/verify-password', [PurchaseNoteController::class, 'verifyPassword'])->name('special.purchase.note.verify-password');
 Route::post('/webhooks/shopee', [ShopeeWebhookController::class, 'handleProductUpdate'])->name('webhooks.shopee');
-
-// Shared paid-invoice report endpoints for Admin, Regular and Special users.
-// The controller validates the logged-in session before returning data.
-Route::get('/reports/invoice-report/customers', [PaidInvoiceReportController::class, 'customers'])->name('invoice-report.customers');
-Route::get('/reports/invoice-report/suppliers', [PaidInvoiceReportController::class, 'suppliers'])->name('invoice-report.suppliers');
-Route::get('/reports/invoice-report/salesmen', [PaidInvoiceReportController::class, 'salesmen'])->name('invoice-report.salesmen');
-Route::match(['GET', 'POST'], '/reports/invoice-report/data', [PaidInvoiceReportController::class, 'data'])->name('invoice-report.data');
 
 
 if (!function_exists('hatdogNormalizeLookupKey')) {

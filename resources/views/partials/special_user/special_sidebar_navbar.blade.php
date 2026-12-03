@@ -618,7 +618,7 @@
                             @elseif(Route::currentRouteName() === 'admin.sales-report')
                                 Statement Of Account
                             @elseif(Route::currentRouteName() === 'admin.inventory-reports')
-                                Paid Invoice Reports
+                                Inventory Reports
                             @elseif(Route::currentRouteName() === 'admin.accounts-receivable')
                                 Accounts Receivable
                             @elseif(Route::currentRouteName() === 'admin.datasync')
@@ -634,7 +634,7 @@
                             @elseif(in_array(Route::currentRouteName(), ['regular.sales-report', 'special.sales-report']))
                                 Stament Of Account
                             @elseif(in_array(Route::currentRouteName(), ['regular.inventory-reports', 'special.inventory-reports']))
-                                Paid Invoice Reports
+                                Inventory Reports
                             @elseif(Route::currentRouteName() === 'special.unserved-report')
                                 Unserved Details
                             @elseif(in_array(Route::currentRouteName(), ['regular.accounts-receivable', 'special.accounts-receivable']))
