@@ -47,7 +47,7 @@ class AccountsReceivableController extends Controller
                     $builder->where('name', 'like', '%' . $this->escapeLike($query) . '%');
                 }
 
-                $rows = $builder->toBase()->get();
+                $rows = $builder->get();
                 $result = [];
                 foreach ($rows as $row) {
                     $result[] = [
@@ -100,7 +100,7 @@ class AccountsReceivableController extends Controller
                     $builder->where('salesman', 'like', '%' . $this->escapeLike($query) . '%');
                 }
 
-                $rows = $builder->toBase()->pluck('salesman');
+                $rows = $builder->pluck('salesman');
                 $seen = [];
                 $result = [];
 
@@ -194,7 +194,6 @@ class AccountsReceivableController extends Controller
                         ->where("{$alias}.id", '>', $lastId)
                         ->orderBy("{$alias}.id")
                         ->limit(self::DOCUMENT_CHUNK_SIZE)
-                        ->toBase()
                         ->get()
                         ->all();
 
@@ -417,7 +416,6 @@ class AccountsReceivableController extends Controller
                 ->whereIn('source_id', $idBatch)
                 ->select('source_id', DB::raw('SUM(paid_amount) as paid_total'))
                 ->groupBy('source_id')
-                ->toBase()
                 ->get();
 
             foreach ($rows as $row) {
@@ -453,7 +451,6 @@ class AccountsReceivableController extends Controller
                 ->groupBy('sr.id', 'sr.invoice_no')
                 ->orderBy('sr.id')
                 ->limit(self::RETURN_CHUNK_SIZE)
-                ->toBase()
                 ->get()
                 ->all();
 
