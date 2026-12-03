@@ -109,11 +109,26 @@
          `;
      }
  
-     async function fetchOptions(endpoint, query) {
+     async function fetchOptions(endpoint, query, signal) {
          const url = new URL(endpoint, window.location.origin);
          if (query) url.searchParams.set('query', query);
-         const res = await fetch(url.toString(), { headers: { 'Accept': 'application/json' } });
-         return await res.json();
+         const res = await fetch(url.toString(), {
+             headers: { 'Accept': 'application/json' },
+             signal,
+         });
+         const rawText = await res.text();
+         let items = [];
+         if (rawText) {
+             try {
+                 items = JSON.parse(rawText);
+             } catch (e) {
+                 items = [];
+             }
+         }
+         if (!res.ok) {
+             throw new Error(`HTTP ${res.status}`);
+         }
+         return Array.isArray(items) ? items : [];
      }
  
      function renderDropdown(searchableEl, items, type) {
@@ -132,9 +147,9 @@
                  const id = safeStr(it.id);
                  const name = safeStr(it.name);
                  return `
-                     <div class="ar-dropdown-item" data-value="${name.replace(/"/g, '&quot;')}" data-id="${id}">
-                         <div class="text-xs font-semibold text-slate-700">${name}</div>
-                         <div class="ar-dropdown-code">#${id}</div>
+                     <div class="ar-dropdown-item" data-value="${escapeHtml(name)}" data-id="${escapeHtml(id)}">
+                         <div class="text-xs font-semibold text-slate-700">${escapeHtml(name)}</div>
+                         <div class="ar-dropdown-code">#${escapeHtml(id)}</div>
                      </div>
                  `;
              }).join('');
@@ -142,8 +157,8 @@
              dd.innerHTML = items.map((it) => {
                  const v = safeStr(it);
                  return `
-                     <div class="ar-dropdown-item" data-value="${v.replace(/"/g, '&quot;')}">
-                         <div class="text-xs font-semibold text-slate-700">${v}</div>
+                     <div class="ar-dropdown-item" data-value="${escapeHtml(v)}">
+                         <div class="text-xs font-semibold text-slate-700">${escapeHtml(v)}</div>
                          <div class="ar-dropdown-code">agent</div>
                      </div>
                  `;
@@ -165,18 +180,31 @@
  
          if (!input || !dd || !endpoint) return;
  
+         let activeController = null;
+ 
          const load = debounce(async () => {
              const q = safeStr(input.value || '').trim();
              const query = (defaultLabel && q === defaultLabel) ? '' : q;
+             if (activeController) {
+                 activeController.abort();
+             }
+             activeController = new AbortController();
+             const { signal } = activeController;
              try {
-                 const items = await fetchOptions(endpoint, query);
+                 const items = await fetchOptions(endpoint, query, signal);
                  renderDropdown(searchableEl, items, type);
              } catch (e) {
+                 if (e && e.name === 'AbortError') return;
                  renderDropdown(searchableEl, [], type);
              }
          }, 250);
  
-         input.addEventListener('input', () => load());
+         input.addEventListener('input', () => {
+             if (type === 'object' && els.customerId && inputId === 'ar-customer') {
+                 els.customerId.value = '';
+             }
+             load();
+         });
          input.addEventListener('focus', () => load());
  
          if (toggle) {
@@ -268,9 +296,18 @@
             body: JSON.stringify(getPrintPayload()),
         });
 
-        const json = await res.json();
+        const rawText = await res.text();
+        let json = null;
+        if (rawText) {
+            try {
+                json = JSON.parse(rawText);
+            } catch (e) {
+                json = null;
+            }
+        }
+
         if (!res.ok || !json || json.success !== true) {
-            throw new Error(json?.message || 'Failed to load accounts receivable print data.');
+            throw new Error(json?.message || `Failed to load accounts receivable print data (${res.status}).`);
         }
 
         return json;

@@ -3920,3 +3920,56 @@ foreach ([
         }
     }
 }
+
+/*
+|--------------------------------------------------------------------------
+| Accounts Receivable & shared agent/customer lookup overrides (Admin, Regular, Special)
+|--------------------------------------------------------------------------
+|
+| W68_ACCOUNTS_RECEIVABLE_OPTIMIZATION_20261203
+| Moves Accounts Receivable calculation and customer/salesman lookups into
+| AccountsReceivableController with SQL-pushed filters, keyset chunking,
+| batched indexed payment lookups, disabled query logs, and 1024M ceiling
+| across Admin, Regular, and Special roles without proxy overhead.
+|
+*/
+foreach ([
+    ['prefix' => 'admin', 'types' => null],
+    ['prefix' => 'regular', 'types' => [2, 3, 6]],
+    ['prefix' => 'special', 'types' => [2, 3]],
+] as $arRole) {
+    $prefix = $arRole['prefix'];
+    $defaults = $arRole['types'] !== null
+        ? ['allowed_types' => $arRole['types']]
+        : [];
+
+    $arEndpoints = [
+        [
+            'uri' => "/{$prefix}/reports/accounts-receivable/print-data",
+            'name' => "{$prefix}.accounts-receivable.print-data",
+            'method' => 'printData',
+        ],
+        [
+            'uri' => "/{$prefix}/reports/sales-report/customers",
+            'name' => "{$prefix}.sales-report.customers",
+            'method' => 'customers',
+        ],
+        [
+            'uri' => "/{$prefix}/reports/sales-report/agents",
+            'name' => "{$prefix}.sales-report.agents",
+            'method' => 'agents',
+        ],
+    ];
+
+    foreach ($arEndpoints as $endpoint) {
+        $route = Route::match(
+            ['GET', 'POST'],
+            $endpoint['uri'],
+            [\App\Http\Controllers\AccountsReceivableController::class, $endpoint['method']]
+        )->name($endpoint['name']);
+
+        if ($defaults !== []) {
+            $route->defaults('allowed_types', $defaults['allowed_types']);
+        }
+    }
+}
