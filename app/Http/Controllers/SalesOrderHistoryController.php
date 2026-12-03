@@ -12,7 +12,7 @@ use Throwable;
 
 class SalesOrderHistoryController extends Controller
 {
-    private const ALLOWED_PER_PAGE = [25, 50, 100, 200, 250, 500, 750, 1000];
+    private const ALLOWED_PER_PAGE = [25, 50, 100, 200, 250, 500];
 
     private const ONLINE_CUSTOMER_NAMES = [
         'LAZADA ONLINE BUYERS',
@@ -44,14 +44,18 @@ class SalesOrderHistoryController extends Controller
             $search = is_string($rawSearch) ? trim($rawSearch) : '';
 
             $query = SalesOrder::on('sales');
+            $hasDateRange = false;
 
             if ($searchFields !== []) {
-                $this->applyHistoryFieldFilters($query, $searchFields);
+                $hasDateRange = $this->applyHistoryFieldFilters($query, $searchFields);
             } elseif ($search !== '') {
                 $this->applyHistoryFallbackSearch($query, $search);
             }
 
-            $total = $query->count();
+            $total = (clone $query)->count();
+            $filteredTotalAmount = $hasDateRange
+                ? (float) ((clone $query)->sum('total_amount') ?? 0)
+                : null;
             $orders = $query->orderBy('created_at', 'desc')
                 ->orderBy('id', 'desc')
                 ->skip(($page - 1) * $perPage)
@@ -117,6 +121,8 @@ class SalesOrderHistoryController extends Controller
                 'success' => true,
                 'orders' => $mappedOrders,
                 'total' => $total,
+                'has_date_range' => $hasDateRange,
+                'filtered_total_amount' => $filteredTotalAmount !== null ? round($filteredTotalAmount, 2) : null,
                 'per_page' => $perPage,
                 'current_page' => $page,
                 'last_page' => max(1, (int) ceil($total / $perPage)),
@@ -510,9 +516,9 @@ class SalesOrderHistoryController extends Controller
     /**
      * @param array<string,string> $searchFields
      */
-    private function applyHistoryFieldFilters($query, array $searchFields): void
+    private function applyHistoryFieldFilters($query, array $searchFields): bool
     {
-        $this->applyDateRangeMap($query, $searchFields, [
+        $hasDateRange = $this->applyDateRangeMap($query, $searchFields, [
             'date_issue' => ['column' => 'created_at', 'hasTime' => true],
             'waybill_date' => ['column' => 'waybill_date', 'hasTime' => false],
         ]);
@@ -521,9 +527,13 @@ class SalesOrderHistoryController extends Controller
 
         foreach ($searchFields as $field => $term) {
             if ($field === 'date_issue' && !$hasDateIssueRange) {
-                $this->applyDateLikeFilter($query, 'created_at', $term, 'where', true);
+                if ($this->applyDateLikeFilter($query, 'created_at', $term, 'where', true)) {
+                    $hasDateRange = true;
+                }
             } elseif ($field === 'waybill_date' && !$hasWaybillDateRange) {
-                $this->applyDateLikeFilter($query, 'waybill_date', $term, 'where', false);
+                if ($this->applyDateLikeFilter($query, 'waybill_date', $term, 'where', false)) {
+                    $hasDateRange = true;
+                }
             } elseif ($field === 'invoice_no') {
                 $like = '%' . $this->escapeLike($term) . '%';
                 $query->where(function ($q) use ($like) {
@@ -551,6 +561,8 @@ class SalesOrderHistoryController extends Controller
                 }
             }
         }
+
+        return $hasDateRange;
     }
 
     /**
@@ -585,22 +597,25 @@ class SalesOrderHistoryController extends Controller
         }
     }
 
+    /**
+     * @return bool True if an inline two-date range was applied.
+     */
     private function applyDateLikeFilter(
         $query,
         string $column,
         string $term,
         string $booleanMethod = 'where',
         bool $hasTime = false
-    ): void {
+    ): bool {
         if (
             $booleanMethod === 'where'
-            && preg_match('/^(\d{4}-\d{2}-\d{2}|\d{2}[\/\-]\d{2}[\/\-]\d{4})\s*(?:to|~|–|—|\s-\s)\s*(\d{4}-\d{2}-\d{2}|\d{2}[\/\-]\d{2}[\/\-]\d{4})$/i', trim($term), $rangeMatch)
+            && preg_match('/^(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})\s*(?:to|~|–|—|\s-\s)\s*(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})$/i', trim($term), $rangeMatch)
         ) {
             $fromIso = self::normalizeIsoDate($rangeMatch[1]);
             $toIso = self::normalizeIsoDate($rangeMatch[2]);
             if ($fromIso !== null || $toIso !== null) {
                 $this->applyDateRangeFilter($query, $column, $fromIso, $toIso, $hasTime);
-                return;
+                return true;
             }
         }
 
@@ -613,6 +628,8 @@ class SalesOrderHistoryController extends Controller
                 ->orWhereRaw("DATE_FORMAT(NULLIF(CAST({$column} AS CHAR), ''), '%m-%Y') LIKE ?", [$like])
                 ->orWhereRaw("DATE_FORMAT(NULLIF(CAST({$column} AS CHAR), ''), '%m/%Y') LIKE ?", [$like]);
         });
+
+        return false;
     }
 
     /**
@@ -650,27 +667,39 @@ class SalesOrderHistoryController extends Controller
             return;
         }
 
+        if ($fromIso !== null && $toIso !== null && $fromIso > $toIso) {
+            [$fromIso, $toIso] = [$toIso, $fromIso];
+        }
+
+        if ($hasTime) {
+            if ($fromIso !== null) {
+                $query->whereNotNull($column)->where($column, '>=', $fromIso . ' 00:00:00');
+            }
+            if ($toIso !== null) {
+                $query->whereNotNull($column)->where($column, '<=', $toIso . ' 23:59:59');
+            }
+            return;
+        }
+
         if ($fromIso !== null) {
-            $boundFrom = $hasTime ? ($fromIso . ' 00:00:00') : $fromIso;
-            $query->whereNotNull($column)->where($column, '>=', $boundFrom);
+            $query->whereRaw("DATE(NULLIF(CAST({$column} AS CHAR), '')) >= ?", [$fromIso]);
         }
 
         if ($toIso !== null) {
-            $boundTo = $hasTime ? ($toIso . ' 23:59:59') : $toIso;
-            $query->whereNotNull($column)->where($column, '<=', $boundTo);
+            $query->whereRaw("DATE(NULLIF(CAST({$column} AS CHAR), '')) <= ?", [$toIso]);
         }
     }
 
     public static function normalizeIsoDate(string $raw): ?string
     {
         $trimmed = trim($raw);
-        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $trimmed, $m)) {
+        if (preg_match('/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/', $trimmed, $m)) {
             $y = (int) $m[1];
             $mo = (int) $m[2];
             $d = (int) $m[3];
             return checkdate($mo, $d, $y) ? sprintf('%04d-%02d-%02d', $y, $mo, $d) : null;
         }
-        if (preg_match('/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/', $trimmed, $m)) {
+        if (preg_match('/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/', $trimmed, $m)) {
             $mo = (int) $m[1];
             $d = (int) $m[2];
             $y = (int) $m[3];

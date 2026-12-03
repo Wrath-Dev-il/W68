@@ -451,16 +451,20 @@ async function fetchHistoryPage() {
         if (requestSeq !== _historyRequestSeq) return;
         if (r.success) {
             window._historyTotalPages = r.last_page || 1;
-            renderHistoryPage(r.orders || [], r.total || 0);
+            renderHistoryPage(r.orders || [], {
+                total: r.total ?? 0,
+                hasDateRange: Boolean(r.has_date_range),
+                filteredTotalAmount: r.filtered_total_amount ?? null,
+            });
         } else {
-            updateHistoryPageSummary([]);
+            updateHistoryPageSummary([], { total: 0, hasDateRange: false, filteredTotalAmount: 0 });
             tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-slate-300 italic">No history found.</td></tr>';
             setPagination('history', 0);
         }
     } catch (e) {
         if (e && e.name === 'AbortError') return;
         if (requestSeq !== _historyRequestSeq) return;
-        updateHistoryPageSummary([]);
+        updateHistoryPageSummary([], { total: 0, hasDateRange: false, filteredTotalAmount: 0 });
         console.error('Error loading history:', e);
         tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-red-400 italic">Error loading history.</td></tr>';
     }
@@ -479,20 +483,38 @@ window.searchHistoryField = function(colIndex, value) {
     }, 300);
 };
 
-function updateHistoryPageSummary(orders) {
+function updateHistoryPageSummary(orders, meta = {}) {
     const rows = orders || [];
+    const hasClientRange = Object.values(_historyDateRanges || {}).some(r => r && (r.from || r.to));
+    const isRangeActive = Boolean(meta.hasDateRange || hasClientRange);
     const pageTotal = rows.reduce((sum, o) => sum + (parseFloat(o.total_amount) || 0), 0);
+    const displayAmount = isRangeActive && meta.filteredTotalAmount !== null && meta.filteredTotalAmount !== undefined
+        ? (parseFloat(meta.filteredTotalAmount) || 0)
+        : pageTotal;
+    const displayCount = isRangeActive && meta.total !== null && meta.total !== undefined
+        ? Number(meta.total)
+        : rows.length;
+    const scopeLabel = isRangeActive ? '(date range / search)' : '(this page only)';
+
+    const invoiceScopeEl = document.getElementById('history-page-invoice-scope');
+    if (invoiceScopeEl) invoiceScopeEl.textContent = scopeLabel;
+    const totalScopeEl = document.getElementById('history-page-total-scope');
+    if (totalScopeEl) totalScopeEl.textContent = scopeLabel;
+
     const pageTotalEl = document.getElementById('history-page-total');
     if (pageTotalEl) {
-        pageTotalEl.textContent = '₱ ' + pageTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        pageTotalEl.textContent = '₱ ' + displayAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
     const pageCountEl = document.getElementById('history-page-invoice-count');
     if (pageCountEl) {
-        pageCountEl.textContent = rows.length.toLocaleString();
+        pageCountEl.textContent = displayCount.toLocaleString();
     }
 }
 
-function renderHistoryPage(orders, total) {
+function renderHistoryPage(orders, metaOrTotal) {
+    const meta = typeof metaOrTotal === 'object' && metaOrTotal !== null
+        ? metaOrTotal
+        : { total: metaOrTotal };
     window._historyOrdersById = window._historyOrdersById || {};
     (orders || []).forEach(o => {
         if (o && o.id) window._historyOrdersById[o.id] = o;
@@ -500,8 +522,8 @@ function renderHistoryPage(orders, total) {
     const tbody = document.getElementById('history-orders-tbody');
     if (!tbody) return;
     // W68_SO_HISTORY_PAGE_TOTAL_20261106
-    // Sum only the rows currently shown (this pagination page), not the whole result set.
-    updateHistoryPageSummary(orders);
+    // Sum only the active page when unfiltered, or the full filtered set when a date range is active.
+    updateHistoryPageSummary(orders, meta);
     if (orders.length === 0) {
         tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-slate-300 italic">No matching records.</td></tr>';
     } else {
@@ -1592,13 +1614,30 @@ window.switchViewSubTab = function(tabId, btn) {
 };
 
 window.resetFilters = function() {
-    document.getElementById('filter-date-from').value = '';
-    document.getElementById('filter-date-to').value = '';
-    document.getElementById('filter-status').value = '';
-    toggleModal('filter-modal', false);
+    const fromEl = document.getElementById('filter-date-from');
+    const toEl = document.getElementById('filter-date-to');
+    const statusEl = document.getElementById('filter-status');
+    if (fromEl) fromEl.value = '';
+    if (toEl) toEl.value = '';
+    if (statusEl) statusEl.value = '';
+    if (typeof applyScopeDateRange === 'function') {
+        applyScopeDateRange('history', 1, 'date_issue', '', '');
+    }
+    window.toggleModal('filter-modal', false);
 };
 
-window.applyFilters = function() { toggleModal('filter-modal', false); };
+window.applyFilters = function() {
+    const from = String(document.getElementById('filter-date-from')?.value || '').trim();
+    const to = String(document.getElementById('filter-date-to')?.value || '').trim();
+    const status = String(document.getElementById('filter-status')?.value || '').trim();
+    if (typeof applyScopeDateRange === 'function') {
+        applyScopeDateRange('history', 1, 'date_issue', from, to);
+    }
+    if (status && typeof loadAllOrders === 'function') {
+        loadAllOrders(status);
+    }
+    window.toggleModal('filter-modal', false);
+};
 
 // ===== ONLINE REPORT GENERATION MODAL =====
 let _onlineReportNotes = [];
@@ -3368,22 +3407,29 @@ function setDateRangeButtonState(btnId, isActive) {
     if (isActive) {
         btn.classList.remove('bg-white', 'text-slate-500', 'border-slate-200');
         btn.classList.add('bg-maroon', 'text-white', 'border-maroon');
+        btn.style.backgroundColor = '#4A0A15';
+        btn.style.color = '#ffffff';
+        btn.style.borderColor = '#4A0A15';
     } else {
         btn.classList.remove('bg-maroon', 'text-white', 'border-maroon');
         btn.classList.add('bg-white', 'text-slate-500', 'border-slate-200');
+        btn.style.backgroundColor = '';
+        btn.style.color = '';
+        btn.style.borderColor = '';
     }
 }
 
 function parseDatePrefillForRange(raw) {
     const trimmed = String(raw || '').trim();
-    let m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-    m = trimmed.match(/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/);
-    if (m) return `${m[3]}-${m[1]}-${m[2]}`;
-    m = trimmed.match(/^(\d{4})-(\d{2})$/);
-    if (m) return `${m[1]}-${m[2]}-01`;
-    m = trimmed.match(/^(\d{2})[\/\-](\d{4})$/);
-    if (m) return `${m[2]}-${m[1]}-01`;
+    const pad2 = n => String(n).padStart(2, '0');
+    let m = trimmed.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+    if (m) return `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`;
+    m = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (m) return `${m[3]}-${pad2(m[1])}-${pad2(m[2])}`;
+    m = trimmed.match(/^(\d{4})[\/\-](\d{1,2})$/);
+    if (m) return `${m[1]}-${pad2(m[2])}-01`;
+    m = trimmed.match(/^(\d{1,2})[\/\-](\d{4})$/);
+    if (m) return `${m[2]}-${pad2(m[1])}-01`;
     return '';
 }
 
@@ -3394,49 +3440,56 @@ function formatDateRangeDisplay(from, to) {
     return '';
 }
 
+function isSoDateRangePopoverOpen(popover) {
+    return !!popover && popover.style.display !== 'none' && !popover.classList.contains('hidden');
+}
+
 function ensureSoDateRangePopover() {
     let popover = document.getElementById('so-date-range-popover');
     if (popover) return popover;
 
     popover = document.createElement('div');
     popover.id = 'so-date-range-popover';
-    popover.className = 'fixed z-[950] hidden w-64 bg-white rounded-xl shadow-2xl border border-slate-200 p-3.5 space-y-3 text-slate-800';
+    popover.className = 'fixed z-[9999] hidden w-68 bg-white rounded-xl shadow-2xl border border-slate-200 p-3.5 space-y-3 text-slate-800';
+    popover.style.cssText = 'position:fixed;z-index:9999;width:272px;display:none;background:#ffffff;border-radius:0.75rem;border:1px solid #e2e8f0;box-shadow:0 20px 25px -5px rgba(15,23,42,0.18),0 8px 10px -6px rgba(15,23,42,0.1);padding:0.875rem;color:#1e293b;';
     popover.innerHTML = `
-        <div class="flex items-center justify-between border-b border-slate-100 pb-2">
-            <span id="so-dr-title" class="text-[10px] font-extrabold text-maroon uppercase tracking-widest">Date Range (From – To)</span>
-            <button type="button" id="so-dr-close-btn" class="text-slate-400 hover:text-maroon text-xs font-bold px-1">&times;</button>
+        <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #f1f5f9;padding-bottom:0.5rem;margin-bottom:0.625rem;">
+            <span id="so-dr-title" style="font-size:10px;font-weight:800;color:#4A0A15;text-transform:uppercase;letter-spacing:0.08em;">Date Range (From – To)</span>
+            <button type="button" id="so-dr-close-btn" style="color:#94a3b8;font-size:14px;font-weight:700;padding:0 4px;line-height:1;">&times;</button>
         </div>
-        <div class="space-y-2.5">
+        <div style="display:flex;flex-direction:column;gap:0.625rem;">
             <div>
-                <label for="so-dr-from" class="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">From Date</label>
-                <input type="date" id="so-dr-from" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs focus:border-maroon focus:ring-2 focus:ring-maroon/15 outline-none">
+                <label for="so-dr-from" style="display:block;font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:0.25rem;">From Date</label>
+                <input type="date" id="so-dr-from" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs focus:border-maroon focus:ring-2 focus:ring-maroon/15 outline-none" style="width:100%;padding:0.375rem 0.625rem;border:1px solid #e2e8f0;border-radius:0.5rem;font-size:12px;">
             </div>
             <div>
-                <label for="so-dr-to" class="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">To Date</label>
-                <input type="date" id="so-dr-to" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs focus:border-maroon focus:ring-2 focus:ring-maroon/15 outline-none">
+                <label for="so-dr-to" style="display:block;font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:0.25rem;">To Date</label>
+                <input type="date" id="so-dr-to" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs focus:border-maroon focus:ring-2 focus:ring-maroon/15 outline-none" style="width:100%;padding:0.375rem 0.625rem;border:1px solid #e2e8f0;border-radius:0.5rem;font-size:12px;">
             </div>
         </div>
-        <div class="flex items-center gap-2 pt-1">
-            <button type="button" id="so-dr-clear-btn" class="flex-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-bold rounded-lg uppercase tracking-wider transition-all">Clear</button>
-            <button type="button" id="so-dr-apply-btn" class="flex-1 px-3 py-1.5 bg-maroon hover:bg-maroon-800 text-white text-[10px] font-bold rounded-lg uppercase tracking-wider transition-all shadow-sm">Apply</button>
+        <div style="display:flex;align-items:center;gap:0.5rem;padding-top:0.75rem;">
+            <button type="button" id="so-dr-clear-btn" style="flex:1;padding:0.45rem 0.75rem;background:#f1f5f9;color:#475569;font-size:10px;font-weight:700;border-radius:0.5rem;text-transform:uppercase;letter-spacing:0.06em;">Clear</button>
+            <button type="button" id="so-dr-apply-btn" style="flex:1;padding:0.45rem 0.75rem;background:#4A0A15;color:#ffffff;font-size:10px;font-weight:700;border-radius:0.5rem;text-transform:uppercase;letter-spacing:0.06em;">Apply</button>
         </div>
     `;
     document.body.appendChild(popover);
 
     popover.querySelector('#so-dr-close-btn').addEventListener('click', closeSoDateRangePopover);
-    popover.querySelector('#so-dr-clear-btn').addEventListener('click', clearActiveDateRange);
-    popover.querySelector('#so-dr-apply-btn').addEventListener('click', applyActiveDateRange);
+    popover.querySelector('#so-dr-clear-btn').addEventListener('click', () => clearActiveDateRange({ closePopover: true }));
+    popover.querySelector('#so-dr-apply-btn').addEventListener('click', () => applyActiveDateRange({ closePopover: true }));
     ['#so-dr-from', '#so-dr-to'].forEach(sel => {
-        popover.querySelector(sel).addEventListener('keydown', e => {
+        const inputEl = popover.querySelector(sel);
+        inputEl.addEventListener('change', () => applyActiveDateRange({ closePopover: false }));
+        inputEl.addEventListener('keydown', e => {
             if (e.key === 'Enter') {
                 e.preventDefault();
-                applyActiveDateRange();
+                applyActiveDateRange({ closePopover: true });
             }
         });
     });
 
     document.addEventListener('click', e => {
-        if (popover.classList.contains('hidden')) return;
+        if (!isSoDateRangePopoverOpen(popover)) return;
         const activeBtn = _activeDateRangeTarget?.buttonEl;
         if (popover.contains(e.target) || (activeBtn && activeBtn.contains(e.target))) {
             return;
@@ -3445,7 +3498,7 @@ function ensureSoDateRangePopover() {
     });
 
     document.addEventListener('keydown', e => {
-        if (e.key === 'Escape' && !popover.classList.contains('hidden')) {
+        if (e.key === 'Escape' && isSoDateRangePopoverOpen(popover)) {
             closeSoDateRangePopover();
         }
     });
@@ -3456,16 +3509,20 @@ function ensureSoDateRangePopover() {
 function closeSoDateRangePopover() {
     const popover = document.getElementById('so-date-range-popover');
     if (popover) {
+        popover.style.display = 'none';
         popover.classList.add('hidden');
     }
     _activeDateRangeTarget = null;
 }
 window.closeSoDateRangePopover = closeSoDateRangePopover;
 
-window.toggleDateRangeDropdown = function(buttonEl, scope, colIndex, fieldKey, label) {
+window.toggleDateRangeDropdown = function(buttonEl, scope, colIndex, fieldKey, label, evt) {
+    if (evt && typeof evt.stopPropagation === 'function') {
+        evt.stopPropagation();
+    }
     const popover = ensureSoDateRangePopover();
     if (
-        !popover.classList.contains('hidden')
+        isSoDateRangePopoverOpen(popover)
         && _activeDateRangeTarget
         && _activeDateRangeTarget.scope === scope
         && _activeDateRangeTarget.fieldKey === fieldKey
@@ -3494,9 +3551,10 @@ window.toggleDateRangeDropdown = function(buttonEl, scope, colIndex, fieldKey, l
     }
 
     popover.classList.remove('hidden');
+    popover.style.display = 'block';
     const rect = buttonEl.getBoundingClientRect();
-    const popWidth = 256;
-    const popHeight = popover.offsetHeight || 195;
+    const popWidth = 272;
+    const popHeight = popover.offsetHeight || 205;
     let left = Math.min(rect.right - popWidth, window.innerWidth - popWidth - 12);
     if (left < 12) left = Math.min(rect.left, window.innerWidth - popWidth - 12);
     left = Math.max(12, left);
@@ -3508,48 +3566,66 @@ window.toggleDateRangeDropdown = function(buttonEl, scope, colIndex, fieldKey, l
     popover.style.top = top + 'px';
 };
 
-function applyActiveDateRange() {
-    if (!_activeDateRangeTarget) return;
-    const { scope, colIndex, fieldKey } = _activeDateRangeTarget;
+function applyScopeDateRange(scope, colIndex, fieldKey, rawFrom, rawTo) {
     const cfg = getDateRangeScopeMap()[scope];
     if (!cfg) return;
 
-    const popover = document.getElementById('so-date-range-popover');
-    const from = String(popover.querySelector('#so-dr-from')?.value || '').trim();
-    const to = String(popover.querySelector('#so-dr-to')?.value || '').trim();
-    const inputEl = document.getElementById(cfg.inputIds[fieldKey]);
+    let from = String(rawFrom || '').trim();
+    let to = String(rawTo || '').trim();
+    if (from && to && from > to) {
+        [from, to] = [to, from];
+    }
 
+    const inputEl = document.getElementById(cfg.inputIds[fieldKey]);
     if (!from && !to) {
-        clearActiveDateRange();
+        delete cfg.ranges[fieldKey];
+        delete cfg.searchFields[colIndex];
+        if (inputEl) inputEl.value = '';
+        setDateRangeButtonState(cfg.btnIds[fieldKey], false);
+        cfg.onApply();
         return;
     }
 
     const display = formatDateRangeDisplay(from, to);
     cfg.ranges[fieldKey] = { from, to, display };
     delete cfg.searchFields[colIndex];
-    if (inputEl) {
-        inputEl.value = display;
-    }
+    if (inputEl) inputEl.value = display;
     setDateRangeButtonState(cfg.btnIds[fieldKey], true);
-    closeSoDateRangePopover();
     cfg.onApply();
 }
 
-function clearActiveDateRange() {
+function applyActiveDateRange({ closePopover = true } = {}) {
     if (!_activeDateRangeTarget) return;
     const { scope, colIndex, fieldKey } = _activeDateRangeTarget;
-    const cfg = getDateRangeScopeMap()[scope];
-    if (!cfg) return;
+    const popover = document.getElementById('so-date-range-popover');
+    const from = String(popover.querySelector('#so-dr-from')?.value || '').trim();
+    const to = String(popover.querySelector('#so-dr-to')?.value || '').trim();
 
-    delete cfg.ranges[fieldKey];
-    delete cfg.searchFields[colIndex];
-    const inputEl = document.getElementById(cfg.inputIds[fieldKey]);
-    if (inputEl) {
-        inputEl.value = '';
+    if (!from && !to) {
+        clearActiveDateRange({ closePopover });
+        return;
     }
-    setDateRangeButtonState(cfg.btnIds[fieldKey], false);
-    closeSoDateRangePopover();
-    cfg.onApply();
+
+    applyScopeDateRange(scope, colIndex, fieldKey, from, to);
+    if (closePopover) {
+        closeSoDateRangePopover();
+    }
+}
+
+function clearActiveDateRange({ closePopover = true } = {}) {
+    if (!_activeDateRangeTarget) return;
+    const { scope, colIndex, fieldKey } = _activeDateRangeTarget;
+    const popover = document.getElementById('so-date-range-popover');
+    if (popover) {
+        const fromEl = popover.querySelector('#so-dr-from');
+        const toEl = popover.querySelector('#so-dr-to');
+        if (fromEl) fromEl.value = '';
+        if (toEl) toEl.value = '';
+    }
+    applyScopeDateRange(scope, colIndex, fieldKey, '', '');
+    if (closePopover) {
+        closeSoDateRangePopover();
+    }
 }
 
 function setOiPagination(page, totalPages) {

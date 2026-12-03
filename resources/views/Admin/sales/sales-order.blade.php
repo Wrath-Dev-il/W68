@@ -143,13 +143,13 @@
                                 <div class="flex flex-wrap items-center justify-end gap-4 sm:gap-6">
                                     <div class="inline-flex items-baseline gap-2.5 bg-white px-4 py-2 rounded-xl border border-maroon/15 shadow-sm">
                                         <span class="text-xs font-bold text-slate-600 uppercase tracking-wider">
-                                            Total Invoices <span class="text-slate-400 font-semibold normal-case">(this page only)</span>:
+                                            Total Invoices <span id="history-page-invoice-scope" class="text-slate-400 font-semibold normal-case">(this page only)</span>:
                                         </span>
                                         <span id="history-page-invoice-count" class="text-lg sm:text-xl font-black text-maroon tabular-nums">0</span>
                                     </div>
                                     <div class="inline-flex items-baseline gap-2.5 bg-white px-4 py-2 rounded-xl border border-maroon/15 shadow-sm">
                                         <span class="text-xs font-bold text-slate-600 uppercase tracking-wider">
-                                            Total Amount <span class="text-slate-400 font-semibold normal-case">(this page only)</span>:
+                                            Total Amount <span id="history-page-total-scope" class="text-slate-400 font-semibold normal-case">(this page only)</span>:
                                         </span>
                                         <span id="history-page-total" class="text-lg sm:text-xl font-black text-maroon tabular-nums">₱ 0.00</span>
                                     </div>
@@ -172,7 +172,7 @@
                             <th class="p-2 px-5">
                                 <div class="flex items-center gap-1 min-w-[140px]">
                                     <input type="text" id="history-date-search-1" onkeyup="searchHistoryField(1, this.value)" placeholder="Search Date..." class="column-search-input" style="flex: 1 1 0%; min-width: 72px;">
-                                    <button type="button" onclick="toggleDateRangeDropdown(this, 'history', 1, 'date_issue', 'Date Issue')" id="history-date-range-btn-1" title="Date Range (From - To)" aria-label="Date Issue Range (From - To)" class="so-date-range-btn shrink-0 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-maroon hover:text-maroon transition-all inline-flex items-center gap-0.5">
+                                    <button type="button" onclick="toggleDateRangeDropdown(this, 'history', 1, 'date_issue', 'Date Issue', event)" id="history-date-range-btn-1" title="Date Range (From - To)" aria-label="Date Issue Range (From - To)" class="so-date-range-btn shrink-0 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-maroon hover:text-maroon transition-all inline-flex items-center gap-0.5">
                                         <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M8 14h8"/></svg>
                                         <svg xmlns="http://www.w3.org/2000/svg" class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
                                     </button>
@@ -183,7 +183,7 @@
                             <th class="p-2 px-5">
                                 <div class="flex items-center gap-1 min-w-[130px]">
                                     <input type="text" id="history-date-search-4" onkeyup="searchHistoryField(4, this.value)" placeholder="Search W.Date..." class="column-search-input" style="flex: 1 1 0%; min-width: 72px;">
-                                    <button type="button" onclick="toggleDateRangeDropdown(this, 'history', 4, 'waybill_date', 'Waybill Date')" id="history-date-range-btn-4" title="Waybill Date Range (From - To)" aria-label="Waybill Date Range (From - To)" class="so-date-range-btn shrink-0 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-maroon hover:text-maroon transition-all inline-flex items-center gap-0.5">
+                                    <button type="button" onclick="toggleDateRangeDropdown(this, 'history', 4, 'waybill_date', 'Waybill Date', event)" id="history-date-range-btn-4" title="Waybill Date Range (From - To)" aria-label="Waybill Date Range (From - To)" class="so-date-range-btn shrink-0 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-maroon hover:text-maroon transition-all inline-flex items-center gap-0.5">
                                         <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M8 14h8"/></svg>
                                         <svg xmlns="http://www.w3.org/2000/svg" class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
                                     </button>
@@ -210,8 +210,6 @@
                         <option value="200">200</option>
                         <option value="250">250</option>
                         <option value="500">500</option>
-                        <option value="750">750</option>
-                        <option value="1000">1000</option>
                     </select>
                 </div>
                 <div class="flex space-x-2">
@@ -248,7 +246,7 @@
                             <th class="p-2 px-5">
                                 <div class="flex items-center gap-1 min-w-[140px]">
                                     <input type="text" id="oi-date-search-0" onkeyup="searchOiField(0, this.value)" placeholder="Search Date..." class="column-search-input" style="flex: 1 1 0%; min-width: 72px;">
-                                    <button type="button" onclick="toggleDateRangeDropdown(this, 'oi', 0, 'date', 'Date Created')" id="oi-date-range-btn-0" title="Date Created Range (From - To)" aria-label="Date Created Range (From - To)" class="so-date-range-btn shrink-0 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-maroon hover:text-maroon transition-all inline-flex items-center gap-0.5">
+                                    <button type="button" onclick="toggleDateRangeDropdown(this, 'oi', 0, 'date', 'Date Created', event)" id="oi-date-range-btn-0" title="Date Created Range (From - To)" aria-label="Date Created Range (From - To)" class="so-date-range-btn shrink-0 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-maroon hover:text-maroon transition-all inline-flex items-center gap-0.5">
                                         <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M8 14h8"/></svg>
                                         <svg xmlns="http://www.w3.org/2000/svg" class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
                                     </button>
@@ -278,8 +276,6 @@
                         <option value="200">200</option>
                         <option value="250">250</option>
                         <option value="500">500</option>
-                        <option value="750">750</option>
-                        <option value="1000">1000</option>
                     </select>
                 </div>
                 <div class="flex space-x-2">
@@ -318,7 +314,7 @@
                             <th class="p-2 px-5">
                                 <div class="flex items-center gap-1 min-w-[140px]">
                                     <input type="text" id="all-orders-date-search-2" onkeyup="searchAllOrdersField(2, this.value)" placeholder="Search Date..." class="column-search-input" style="flex: 1 1 0%; min-width: 72px;">
-                                    <button type="button" onclick="toggleDateRangeDropdown(this, 'allOrders', 2, 'order_date', 'Issue Date')" id="all-orders-date-range-btn-2" title="Issue Date Range (From - To)" aria-label="Issue Date Range (From - To)" class="so-date-range-btn shrink-0 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-maroon hover:text-maroon transition-all inline-flex items-center gap-0.5">
+                                    <button type="button" onclick="toggleDateRangeDropdown(this, 'allOrders', 2, 'order_date', 'Issue Date', event)" id="all-orders-date-range-btn-2" title="Issue Date Range (From - To)" aria-label="Issue Date Range (From - To)" class="so-date-range-btn shrink-0 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-maroon hover:text-maroon transition-all inline-flex items-center gap-0.5">
                                         <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M8 14h8"/></svg>
                                         <svg xmlns="http://www.w3.org/2000/svg" class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
                                     </button>
@@ -345,8 +341,6 @@
                         <option value="200">200</option>
                         <option value="250">250</option>
                         <option value="500">500</option>
-                        <option value="750">750</option>
-                        <option value="1000">1000</option>
                     </select>
                 </div>
                 <div class="flex space-x-2">
