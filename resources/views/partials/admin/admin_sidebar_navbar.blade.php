@@ -629,7 +629,7 @@
                             @elseif(Route::currentRouteName() === 'admin.top-products')
                                 Top Products Sales
                             @elseif(Route::currentRouteName() === 'admin.inventory-reports')
-                                Inventory Reports
+                                Paid Invoice Reports
                             @elseif(Route::currentRouteName() === 'admin.unserved-report')
                                 Unserved Details
                             @elseif(Route::currentRouteName() === 'admin.accounts-receivable')

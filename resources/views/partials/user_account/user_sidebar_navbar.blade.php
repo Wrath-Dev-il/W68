@@ -638,7 +638,7 @@
                             @elseif(Route::currentRouteName() === 'regular.sales-report')
                                 Account Receivable
                             @elseif(Route::currentRouteName() === 'regular.inventory-reports')
-                                Inventory Reports
+                                Paid Invoice Reports
                             @elseif(Route::currentRouteName() === 'regular.unserved-report')
                                 Unserved Details
                             @elseif(Route::currentRouteName() === 'regular.accounts-receivable')
