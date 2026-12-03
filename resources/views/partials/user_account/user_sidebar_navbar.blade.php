@@ -332,7 +332,7 @@
                         </a>
                         <a href="{{ route('regular.inventory-reports') }}" class="flex items-center space-x-2 py-2 px-3 text-xs rounded transition-all {{ Route::currentRouteName() === 'regular.inventory-reports' ? 'bg-goldlining-500 text-maroon-950 font-semibold shadow' : 'text-gray-300 hover:text-goldlining-400 hover:translate-x-1' }}" data-page="rep-inv">
                             <i data-lucide="package-search" class="w-3.5 h-3.5 {{ Route::currentRouteName() === 'regular.inventory-reports' ? 'text-maroon-950' : '' }}"></i>
-                            <span>Inventory Reports</span>
+                            <span>Sales/Purchase Order Report</span>
                         </a>
                         <!-- W68_UNSERVED_ALL_USERS_PARTIAL_FIX_20260918 -->
                         <a href="{{ route('regular.unserved-report') }}" class="flex items-center space-x-2 py-2 px-3 text-xs rounded transition-all {{ Route::currentRouteName() === 'regular.unserved-report' ? 'bg-goldlining-500 text-maroon-950 font-semibold shadow' : 'text-gray-300 hover:text-goldlining-400 hover:translate-x-1' }}" data-page="rep-unserved">
