@@ -64,6 +64,9 @@ async function fetchJsonOrThrow(url, options = {}, label = 'Request') {
 }
 
 window.switchSalesOrderTab = function(tab) {
+    if (typeof closeSoDateRangePopover === 'function') {
+        closeSoDateRangePopover();
+    }
     document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
     document.querySelectorAll('.sales-order-tab').forEach(el => el.classList.remove('active'));
     document.getElementById('tab-' + tab)?.classList.add('active');
@@ -149,6 +152,7 @@ window._allOrdersStatus = 'All';
 window._allOrdersSearch = '';
 window._allOrdersTotalPages = 0;
 let _allOrdersSearchFields = {};
+let _allOrdersDateRanges = {};
 let _allOrdersSearchDebounce = null;
 let _allOrdersAbortController = null;
 let _allOrdersRequestSeq = 0;
@@ -158,6 +162,8 @@ window.loadAllOrders = async function(status) {
     window._allOrdersPage = 1;
     window._allOrdersSearch = '';
     _allOrdersSearchFields = {};
+    _allOrdersDateRanges = {};
+    resetScopeDateRangeButtons('allOrders');
     if (_allOrdersAbortController) {
         _allOrdersAbortController.abort();
     }
@@ -189,13 +195,7 @@ async function fetchAllOrdersPage() {
             3: 'salesman',
             5: 'status',
         };
-        Object.entries(_allOrdersSearchFields).forEach(([colIndex, val]) => {
-            const key = allOrderFieldKeys[colIndex];
-            const term = String(val || '').trim();
-            if (key && term !== '') {
-                params.set('search_fields[' + key + ']', term);
-            }
-        });
+        appendSearchParamsWithRanges(params, allOrderFieldKeys, _allOrdersSearchFields, _allOrdersDateRanges);
         const url = (window.salesOrderRoutes?.allOrdersDataUrl || '/admin/sales/sales-order/all-orders-data') + '?' + params.toString();
         const res = await fetch(url, {
             signal: _allOrdersAbortController.signal,
@@ -219,11 +219,13 @@ async function fetchAllOrdersPage() {
 }
 
 window.searchAllOrdersField = function(colIndex, value) {
+    if (handleColumnInputDuringDateRange('allOrders', colIndex, value)) {
+        return;
+    }
     _allOrdersSearchFields[colIndex] = String(value || '').trim();
     clearTimeout(_allOrdersSearchDebounce);
     _allOrdersSearchDebounce = setTimeout(() => {
-        const parts = Object.values(_allOrdersSearchFields).map(v => String(v || '').trim()).filter(v => v !== '');
-        window._allOrdersSearch = parts.join(' ');
+        window._allOrdersSearch = composeScopeSearchSummary(_allOrdersSearchFields, _allOrdersDateRanges);
         window._allOrdersPage = 1;
         fetchAllOrdersPage();
     }, 300);
@@ -398,6 +400,7 @@ window._historyPageSize = 50;
 window._historySearch = '';
 window._historyTotalPages = 0;
 let _historySearchFields = {};
+let _historyDateRanges = {};
 let _historySearchDebounce = null;
 let _historyAbortController = null;
 let _historyRequestSeq = 0;
@@ -406,6 +409,8 @@ window.loadSalesOrderHistory = async function() {
     window._historyPage = 1;
     window._historySearch = '';
     _historySearchFields = {};
+    _historyDateRanges = {};
+    resetScopeDateRangeButtons('history');
     if (_historyAbortController) {
         _historyAbortController.abort();
     }
@@ -436,13 +441,7 @@ async function fetchHistoryPage() {
             6: 'total_amount',
             7: 'remarks',
         };
-        Object.entries(_historySearchFields).forEach(([colIndex, val]) => {
-            const key = historyFieldKeys[colIndex];
-            const term = String(val || '').trim();
-            if (key && term !== '') {
-                params.set('search_fields[' + key + ']', term);
-            }
-        });
+        appendSearchParamsWithRanges(params, historyFieldKeys, _historySearchFields, _historyDateRanges);
         const url = (window.salesOrderRoutes?.historyDataUrl || '/admin/sales/sales-order/history-data') + '?' + params.toString();
         const res = await fetch(url, {
             signal: _historyAbortController.signal,
@@ -454,27 +453,44 @@ async function fetchHistoryPage() {
             window._historyTotalPages = r.last_page || 1;
             renderHistoryPage(r.orders || [], r.total || 0);
         } else {
+            updateHistoryPageSummary([]);
             tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-slate-300 italic">No history found.</td></tr>';
             setPagination('history', 0);
         }
     } catch (e) {
         if (e && e.name === 'AbortError') return;
         if (requestSeq !== _historyRequestSeq) return;
+        updateHistoryPageSummary([]);
         console.error('Error loading history:', e);
         tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-red-400 italic">Error loading history.</td></tr>';
     }
 }
 
 window.searchHistoryField = function(colIndex, value) {
+    if (handleColumnInputDuringDateRange('history', colIndex, value)) {
+        return;
+    }
     _historySearchFields[colIndex] = String(value || '').trim();
     clearTimeout(_historySearchDebounce);
     _historySearchDebounce = setTimeout(() => {
-        const parts = Object.values(_historySearchFields).map(v => String(v || '').trim()).filter(v => v !== '');
-        window._historySearch = parts.join(' ');
+        window._historySearch = composeScopeSearchSummary(_historySearchFields, _historyDateRanges);
         window._historyPage = 1;
         fetchHistoryPage();
     }, 300);
 };
+
+function updateHistoryPageSummary(orders) {
+    const rows = orders || [];
+    const pageTotal = rows.reduce((sum, o) => sum + (parseFloat(o.total_amount) || 0), 0);
+    const pageTotalEl = document.getElementById('history-page-total');
+    if (pageTotalEl) {
+        pageTotalEl.textContent = '₱ ' + pageTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    const pageCountEl = document.getElementById('history-page-invoice-count');
+    if (pageCountEl) {
+        pageCountEl.textContent = rows.length.toLocaleString();
+    }
+}
 
 function renderHistoryPage(orders, total) {
     window._historyOrdersById = window._historyOrdersById || {};
@@ -485,11 +501,7 @@ function renderHistoryPage(orders, total) {
     if (!tbody) return;
     // W68_SO_HISTORY_PAGE_TOTAL_20261106
     // Sum only the rows currently shown (this pagination page), not the whole result set.
-    const pageTotal = (orders || []).reduce((sum, o) => sum + (parseFloat(o.total_amount) || 0), 0);
-    const pageTotalEl = document.getElementById('history-page-total');
-    if (pageTotalEl) {
-        pageTotalEl.textContent = '₱ ' + pageTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    }
+    updateHistoryPageSummary(orders);
     if (orders.length === 0) {
         tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-slate-300 italic">No matching records.</td></tr>';
     } else {
@@ -3162,6 +3174,7 @@ window._oiPageSize = 50;
 window._oiSearch = '';
 window._oiTotalPages = 0;
 let _oiSearchFields = {};
+let _oiDateRanges = {};
 let _oiSearchDebounce = null;
 let _oiAbortController = null;
 let _oiRequestSeq = 0;
@@ -3170,6 +3183,8 @@ window.loadOnlineInvoices = async function() {
     window._oiPage = 1;
     window._oiSearch = '';
     _oiSearchFields = {};
+    _oiDateRanges = {};
+    resetScopeDateRangeButtons('oi');
     document.querySelectorAll('#tab-content-online-invoices .column-search-input').forEach(el => el.value = '');
     await fetchOiPage();
 };
@@ -3196,13 +3211,7 @@ async function fetchOiPage() {
             3: 'customer',
             6: 'creator',
         };
-        Object.entries(_oiSearchFields).forEach(([colIndex, value]) => {
-            const key = fieldKeys[colIndex];
-            const term = String(value || '').trim();
-            if (key && term) {
-                params.set('search_fields[' + key + ']', term);
-            }
-        });
+        appendSearchParamsWithRanges(params, fieldKeys, _oiSearchFields, _oiDateRanges);
         const url = (window.salesOrderRoutes?.onlineInvoicesDataUrl || '/admin/sales/sales-order/online-invoices-data') + '?' + params.toString();
         const res = await fetch(url, {
             signal: _oiAbortController.signal,
@@ -3228,14 +3237,17 @@ async function fetchOiPage() {
 window.fetchOiPage = fetchOiPage;
 
 window.searchOiField = function(colIndex, value) {
+    if (handleColumnInputDuringDateRange('oi', colIndex, value)) {
+        return;
+    }
     _oiSearchFields[colIndex] = String(value || '').trim();
     clearTimeout(_oiSearchDebounce);
     _oiSearchDebounce = setTimeout(() => {
-        const parts = Object.values(_oiSearchFields).map(v => String(v || '').trim()).filter(v => v !== '');
         const minSearchLength = Number(window.salesOrderRoutes?.onlineInvoiceMinSearchLength ?? 0);
-        window._oiSearch = parts.join(' ');
+        window._oiSearch = composeScopeSearchSummary(_oiSearchFields, _oiDateRanges);
         window._oiPage = 1;
-        if (window._oiSearch.length > 0 && window._oiSearch.length < minSearchLength) {
+        const hasActiveRange = Object.values(_oiDateRanges).some(r => r && (r.from || r.to));
+        if (!hasActiveRange && window._oiSearch.length > 0 && window._oiSearch.length < minSearchLength) {
             if (_oiAbortController) {
                 _oiAbortController.abort();
             }
@@ -3249,6 +3261,296 @@ window.searchOiField = function(colIndex, value) {
         fetchOiPage();
     }, 500);
 };
+
+// ===== DATE RANGE DROPDOWN (FROM - TO) FOR DATE SEARCH COLUMNS =====
+let _activeDateRangeTarget = null;
+
+function getDateRangeScopeMap() {
+    return {
+        history: {
+            ranges: _historyDateRanges,
+            searchFields: _historySearchFields,
+            colToField: { 1: 'date_issue', 4: 'waybill_date' },
+            inputIds: { date_issue: 'history-date-search-1', waybill_date: 'history-date-search-4' },
+            btnIds: { date_issue: 'history-date-range-btn-1', waybill_date: 'history-date-range-btn-4' },
+            onApply: () => {
+                window._historySearch = composeScopeSearchSummary(_historySearchFields, _historyDateRanges);
+                window._historyPage = 1;
+                fetchHistoryPage();
+            },
+        },
+        oi: {
+            ranges: _oiDateRanges,
+            searchFields: _oiSearchFields,
+            colToField: { 0: 'date' },
+            inputIds: { date: 'oi-date-search-0' },
+            btnIds: { date: 'oi-date-range-btn-0' },
+            onApply: () => {
+                window._oiSearch = composeScopeSearchSummary(_oiSearchFields, _oiDateRanges);
+                window._oiPage = 1;
+                fetchOiPage();
+            },
+        },
+        allOrders: {
+            ranges: _allOrdersDateRanges,
+            searchFields: _allOrdersSearchFields,
+            colToField: { 2: 'order_date' },
+            inputIds: { order_date: 'all-orders-date-search-2' },
+            btnIds: { order_date: 'all-orders-date-range-btn-2' },
+            onApply: () => {
+                window._allOrdersSearch = composeScopeSearchSummary(_allOrdersSearchFields, _allOrdersDateRanges);
+                window._allOrdersPage = 1;
+                fetchAllOrdersPage();
+            },
+        },
+    };
+}
+
+function appendSearchParamsWithRanges(params, fieldKeys, searchFields, dateRanges) {
+    Object.entries(searchFields || {}).forEach(([colIndex, val]) => {
+        const key = fieldKeys[colIndex];
+        const range = key ? dateRanges?.[key] : null;
+        if (range && (range.from || range.to)) {
+            return;
+        }
+        const term = String(val || '').trim();
+        if (key && term !== '') {
+            params.set('search_fields[' + key + ']', term);
+        }
+    });
+    Object.entries(dateRanges || {}).forEach(([key, range]) => {
+        if (!range) return;
+        if (range.from) params.set('search_fields[' + key + '_from]', range.from);
+        if (range.to) params.set('search_fields[' + key + '_to]', range.to);
+    });
+}
+
+function composeScopeSearchSummary(searchFields, dateRanges) {
+    const parts = Object.values(searchFields || {}).map(v => String(v || '').trim()).filter(v => v !== '');
+    Object.values(dateRanges || {}).forEach(range => {
+        if (!range) return;
+        if (range.from) parts.push(range.from);
+        if (range.to) parts.push(range.to);
+    });
+    return parts.join(' ');
+}
+
+function handleColumnInputDuringDateRange(scope, colIndex, value) {
+    const cfg = getDateRangeScopeMap()[scope];
+    if (!cfg) return false;
+    const fieldKey = cfg.colToField[colIndex];
+    if (!fieldKey) return false;
+    const activeRange = cfg.ranges[fieldKey];
+    if (!activeRange) return false;
+
+    const currentVal = String(value || '').trim();
+    if (currentVal === activeRange.display) {
+        return true;
+    }
+
+    delete cfg.ranges[fieldKey];
+    setDateRangeButtonState(cfg.btnIds[fieldKey], false);
+    return false;
+}
+
+function resetScopeDateRangeButtons(scope) {
+    const cfg = getDateRangeScopeMap()[scope];
+    if (!cfg) return;
+    Object.values(cfg.btnIds).forEach(btnId => setDateRangeButtonState(btnId, false));
+    if (_activeDateRangeTarget && _activeDateRangeTarget.scope === scope) {
+        closeSoDateRangePopover();
+    }
+}
+
+function setDateRangeButtonState(btnId, isActive) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    if (isActive) {
+        btn.classList.remove('bg-white', 'text-slate-500', 'border-slate-200');
+        btn.classList.add('bg-maroon', 'text-white', 'border-maroon');
+    } else {
+        btn.classList.remove('bg-maroon', 'text-white', 'border-maroon');
+        btn.classList.add('bg-white', 'text-slate-500', 'border-slate-200');
+    }
+}
+
+function parseDatePrefillForRange(raw) {
+    const trimmed = String(raw || '').trim();
+    let m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    m = trimmed.match(/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/);
+    if (m) return `${m[3]}-${m[1]}-${m[2]}`;
+    m = trimmed.match(/^(\d{4})-(\d{2})$/);
+    if (m) return `${m[1]}-${m[2]}-01`;
+    m = trimmed.match(/^(\d{2})[\/\-](\d{4})$/);
+    if (m) return `${m[2]}-${m[1]}-01`;
+    return '';
+}
+
+function formatDateRangeDisplay(from, to) {
+    if (from && to) return `${from} ~ ${to}`;
+    if (from) return `From ${from}`;
+    if (to) return `Up to ${to}`;
+    return '';
+}
+
+function ensureSoDateRangePopover() {
+    let popover = document.getElementById('so-date-range-popover');
+    if (popover) return popover;
+
+    popover = document.createElement('div');
+    popover.id = 'so-date-range-popover';
+    popover.className = 'fixed z-[950] hidden w-64 bg-white rounded-xl shadow-2xl border border-slate-200 p-3.5 space-y-3 text-slate-800';
+    popover.innerHTML = `
+        <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+            <span id="so-dr-title" class="text-[10px] font-extrabold text-maroon uppercase tracking-widest">Date Range (From – To)</span>
+            <button type="button" id="so-dr-close-btn" class="text-slate-400 hover:text-maroon text-xs font-bold px-1">&times;</button>
+        </div>
+        <div class="space-y-2.5">
+            <div>
+                <label for="so-dr-from" class="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">From Date</label>
+                <input type="date" id="so-dr-from" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs focus:border-maroon focus:ring-2 focus:ring-maroon/15 outline-none">
+            </div>
+            <div>
+                <label for="so-dr-to" class="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">To Date</label>
+                <input type="date" id="so-dr-to" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs focus:border-maroon focus:ring-2 focus:ring-maroon/15 outline-none">
+            </div>
+        </div>
+        <div class="flex items-center gap-2 pt-1">
+            <button type="button" id="so-dr-clear-btn" class="flex-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-bold rounded-lg uppercase tracking-wider transition-all">Clear</button>
+            <button type="button" id="so-dr-apply-btn" class="flex-1 px-3 py-1.5 bg-maroon hover:bg-maroon-800 text-white text-[10px] font-bold rounded-lg uppercase tracking-wider transition-all shadow-sm">Apply</button>
+        </div>
+    `;
+    document.body.appendChild(popover);
+
+    popover.querySelector('#so-dr-close-btn').addEventListener('click', closeSoDateRangePopover);
+    popover.querySelector('#so-dr-clear-btn').addEventListener('click', clearActiveDateRange);
+    popover.querySelector('#so-dr-apply-btn').addEventListener('click', applyActiveDateRange);
+    ['#so-dr-from', '#so-dr-to'].forEach(sel => {
+        popover.querySelector(sel).addEventListener('keydown', e => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                applyActiveDateRange();
+            }
+        });
+    });
+
+    document.addEventListener('click', e => {
+        if (popover.classList.contains('hidden')) return;
+        const activeBtn = _activeDateRangeTarget?.buttonEl;
+        if (popover.contains(e.target) || (activeBtn && activeBtn.contains(e.target))) {
+            return;
+        }
+        closeSoDateRangePopover();
+    });
+
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !popover.classList.contains('hidden')) {
+            closeSoDateRangePopover();
+        }
+    });
+
+    return popover;
+}
+
+function closeSoDateRangePopover() {
+    const popover = document.getElementById('so-date-range-popover');
+    if (popover) {
+        popover.classList.add('hidden');
+    }
+    _activeDateRangeTarget = null;
+}
+window.closeSoDateRangePopover = closeSoDateRangePopover;
+
+window.toggleDateRangeDropdown = function(buttonEl, scope, colIndex, fieldKey, label) {
+    const popover = ensureSoDateRangePopover();
+    if (
+        !popover.classList.contains('hidden')
+        && _activeDateRangeTarget
+        && _activeDateRangeTarget.scope === scope
+        && _activeDateRangeTarget.fieldKey === fieldKey
+    ) {
+        closeSoDateRangePopover();
+        return;
+    }
+
+    const cfg = getDateRangeScopeMap()[scope];
+    if (!cfg) return;
+
+    _activeDateRangeTarget = { buttonEl, scope, colIndex, fieldKey, label };
+    popover.querySelector('#so-dr-title').textContent = (label || 'Date') + ' Range';
+
+    const saved = cfg.ranges[fieldKey];
+    const inputEl = document.getElementById(cfg.inputIds[fieldKey]);
+    const fromInput = popover.querySelector('#so-dr-from');
+    const toInput = popover.querySelector('#so-dr-to');
+
+    if (saved) {
+        fromInput.value = saved.from || '';
+        toInput.value = saved.to || '';
+    } else {
+        fromInput.value = inputEl ? parseDatePrefillForRange(inputEl.value) : '';
+        toInput.value = '';
+    }
+
+    popover.classList.remove('hidden');
+    const rect = buttonEl.getBoundingClientRect();
+    const popWidth = 256;
+    const popHeight = popover.offsetHeight || 195;
+    let left = Math.min(rect.right - popWidth, window.innerWidth - popWidth - 12);
+    if (left < 12) left = Math.min(rect.left, window.innerWidth - popWidth - 12);
+    left = Math.max(12, left);
+    let top = rect.bottom + 6;
+    if (top + popHeight > window.innerHeight - 12) {
+        top = Math.max(12, rect.top - popHeight - 6);
+    }
+    popover.style.left = left + 'px';
+    popover.style.top = top + 'px';
+};
+
+function applyActiveDateRange() {
+    if (!_activeDateRangeTarget) return;
+    const { scope, colIndex, fieldKey } = _activeDateRangeTarget;
+    const cfg = getDateRangeScopeMap()[scope];
+    if (!cfg) return;
+
+    const popover = document.getElementById('so-date-range-popover');
+    const from = String(popover.querySelector('#so-dr-from')?.value || '').trim();
+    const to = String(popover.querySelector('#so-dr-to')?.value || '').trim();
+    const inputEl = document.getElementById(cfg.inputIds[fieldKey]);
+
+    if (!from && !to) {
+        clearActiveDateRange();
+        return;
+    }
+
+    const display = formatDateRangeDisplay(from, to);
+    cfg.ranges[fieldKey] = { from, to, display };
+    delete cfg.searchFields[colIndex];
+    if (inputEl) {
+        inputEl.value = display;
+    }
+    setDateRangeButtonState(cfg.btnIds[fieldKey], true);
+    closeSoDateRangePopover();
+    cfg.onApply();
+}
+
+function clearActiveDateRange() {
+    if (!_activeDateRangeTarget) return;
+    const { scope, colIndex, fieldKey } = _activeDateRangeTarget;
+    const cfg = getDateRangeScopeMap()[scope];
+    if (!cfg) return;
+
+    delete cfg.ranges[fieldKey];
+    delete cfg.searchFields[colIndex];
+    const inputEl = document.getElementById(cfg.inputIds[fieldKey]);
+    if (inputEl) {
+        inputEl.value = '';
+    }
+    setDateRangeButtonState(cfg.btnIds[fieldKey], false);
+    closeSoDateRangePopover();
+    cfg.onApply();
+}
 
 function setOiPagination(page, totalPages) {
     document.getElementById('oi-page-info').textContent = 'Page ' + page + ' of ' + totalPages;
