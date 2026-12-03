@@ -3973,3 +3973,55 @@ foreach ([
         }
     }
 }
+
+/*
+|--------------------------------------------------------------------------
+| Sales Order History, All Orders & Online Invoices search overrides
+|--------------------------------------------------------------------------
+|
+| W68_SALES_ORDER_MULTI_COLUMN_SEARCH_20261203
+| Routes all three Sales Order roles (Admin, Regular, Special) directly to
+| SalesOrderHistoryController so per-column search_fields[...] queries AND
+| across columns properly instead of concatenating into one LIKE string.
+|
+*/
+foreach ([
+    ['prefix' => 'admin', 'types' => null],
+    ['prefix' => 'regular', 'types' => [2, 3, 6]],
+    ['prefix' => 'special', 'types' => [2, 3]],
+] as $soRole) {
+    $prefix = $soRole['prefix'];
+    $defaults = $soRole['types'] !== null
+        ? ['allowed_types' => $soRole['types']]
+        : [];
+
+    $soSearchEndpoints = [
+        [
+            'uri' => "/{$prefix}/sales/sales-order/history-data",
+            'name' => "{$prefix}.sales-order.history-data",
+            'method' => 'historyData',
+        ],
+        [
+            'uri' => "/{$prefix}/sales/sales-order/all-orders-data",
+            'name' => "{$prefix}.sales-order.all-orders-data",
+            'method' => 'allOrdersData',
+        ],
+        [
+            'uri' => "/{$prefix}/sales/sales-order/online-invoices-data",
+            'name' => "{$prefix}.sales-order.online-invoices-data",
+            'method' => 'onlineInvoicesData',
+        ],
+    ];
+
+    foreach ($soSearchEndpoints as $endpoint) {
+        $route = Route::match(
+            ['GET', 'POST'],
+            $endpoint['uri'],
+            [\App\Http\Controllers\SalesOrderHistoryController::class, $endpoint['method']]
+        )->name($endpoint['name']);
+
+        if ($defaults !== []) {
+            $route->defaults('allowed_types', $defaults['allowed_types']);
+        }
+    }
+}

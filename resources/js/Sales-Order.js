@@ -73,17 +73,32 @@ window.switchSalesOrderTab = function(tab) {
     }
 };
 
+const _clientTableFilters = {};
 window.filterTable = function(tbodyId, colIndex, value) {
     const tbody = document.getElementById(tbodyId);
     if (!tbody) return;
-    const filter = value.toLowerCase();
+    if (!_clientTableFilters[tbodyId]) {
+        _clientTableFilters[tbodyId] = {};
+    }
+    const filter = String(value || '').trim().toLowerCase();
+    if (filter === '') {
+        delete _clientTableFilters[tbodyId][colIndex];
+    } else {
+        _clientTableFilters[tbodyId][colIndex] = filter;
+    }
+    const activeFilters = Object.entries(_clientTableFilters[tbodyId]);
     Array.from(tbody.getElementsByTagName('tr')).forEach(row => {
-        const cell = row.getElementsByTagName('td')[colIndex];
-        if (!cell) return;
-        const text = cell.textContent || '';
-        const input = cell.querySelector('input');
-        const val = input ? input.value : text;
-        row.style.display = val.toLowerCase().includes(filter) ? '' : 'none';
+        const cells = row.getElementsByTagName('td');
+        if (!cells || cells.length === 0) return;
+        const matches = activeFilters.every(([idx, term]) => {
+            const cell = cells[Number(idx)];
+            if (!cell) return true;
+            const text = cell.textContent || '';
+            const input = cell.querySelector('input');
+            const val = input ? input.value : text;
+            return String(val || '').toLowerCase().includes(term);
+        });
+        row.style.display = matches ? '' : 'none';
     });
 };
 
@@ -135,12 +150,17 @@ window._allOrdersSearch = '';
 window._allOrdersTotalPages = 0;
 let _allOrdersSearchFields = {};
 let _allOrdersSearchDebounce = null;
+let _allOrdersAbortController = null;
+let _allOrdersRequestSeq = 0;
 
 window.loadAllOrders = async function(status) {
     if (status) window._allOrdersStatus = status;
     window._allOrdersPage = 1;
     window._allOrdersSearch = '';
     _allOrdersSearchFields = {};
+    if (_allOrdersAbortController) {
+        _allOrdersAbortController.abort();
+    }
     document.querySelectorAll('#tab-content-all .column-search-input').forEach(el => el.value = '');
     const badge = document.getElementById('all-orders-filter-badge');
     if (badge) badge.textContent = 'Showing: ' + (status || 'All');
@@ -150,6 +170,11 @@ window.loadAllOrders = async function(status) {
 async function fetchAllOrdersPage() {
     const tbody = document.getElementById('all-orders-tbody');
     if (!tbody) return;
+    const requestSeq = ++_allOrdersRequestSeq;
+    if (_allOrdersAbortController) {
+        _allOrdersAbortController.abort();
+    }
+    _allOrdersAbortController = new AbortController();
     tbody.innerHTML = '<tr><td colspan="7" class="p-4 text-center text-slate-300 italic">Loading orders...</td></tr>';
     try {
         const params = new URLSearchParams();
@@ -157,9 +182,27 @@ async function fetchAllOrdersPage() {
         params.set('perPage', window._allOrdersPageSize);
         params.set('status', window._allOrdersStatus);
         if (window._allOrdersSearch) params.set('search', window._allOrdersSearch);
+        const allOrderFieldKeys = {
+            0: 'sales_number',
+            1: 'customer_name',
+            2: 'order_date',
+            3: 'salesman',
+            5: 'status',
+        };
+        Object.entries(_allOrdersSearchFields).forEach(([colIndex, val]) => {
+            const key = allOrderFieldKeys[colIndex];
+            const term = String(val || '').trim();
+            if (key && term !== '') {
+                params.set('search_fields[' + key + ']', term);
+            }
+        });
         const url = (window.salesOrderRoutes?.allOrdersDataUrl || '/admin/sales/sales-order/all-orders-data') + '?' + params.toString();
-        const res = await fetch(url);
+        const res = await fetch(url, {
+            signal: _allOrdersAbortController.signal,
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        });
         const r = await res.json();
+        if (requestSeq !== _allOrdersRequestSeq) return;
         if (r.success) {
             window._allOrdersTotalPages = r.last_page || 1;
             renderAllOrdersPage(r.notes || [], r.total || 0);
@@ -168,16 +211,18 @@ async function fetchAllOrdersPage() {
             setPagination('all-orders', 0);
         }
     } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        if (requestSeq !== _allOrdersRequestSeq) return;
         console.error('Error loading all orders:', e);
         tbody.innerHTML = '<tr><td colspan="7" class="p-4 text-center text-red-400 italic">Error loading orders.</td></tr>';
     }
 }
 
 window.searchAllOrdersField = function(colIndex, value) {
-    _allOrdersSearchFields[colIndex] = value;
+    _allOrdersSearchFields[colIndex] = String(value || '').trim();
     clearTimeout(_allOrdersSearchDebounce);
     _allOrdersSearchDebounce = setTimeout(() => {
-        const parts = Object.values(_allOrdersSearchFields).filter(v => v !== '');
+        const parts = Object.values(_allOrdersSearchFields).map(v => String(v || '').trim()).filter(v => v !== '');
         window._allOrdersSearch = parts.join(' ');
         window._allOrdersPage = 1;
         fetchAllOrdersPage();
@@ -354,11 +399,16 @@ window._historySearch = '';
 window._historyTotalPages = 0;
 let _historySearchFields = {};
 let _historySearchDebounce = null;
+let _historyAbortController = null;
+let _historyRequestSeq = 0;
 
 window.loadSalesOrderHistory = async function() {
     window._historyPage = 1;
     window._historySearch = '';
     _historySearchFields = {};
+    if (_historyAbortController) {
+        _historyAbortController.abort();
+    }
     document.querySelectorAll('#tab-content-history .column-search-input').forEach(el => el.value = '');
     await fetchHistoryPage();
 };
@@ -366,15 +416,40 @@ window.loadSalesOrderHistory = async function() {
 async function fetchHistoryPage() {
     const tbody = document.getElementById('history-orders-tbody');
     if (!tbody) return;
+    const requestSeq = ++_historyRequestSeq;
+    if (_historyAbortController) {
+        _historyAbortController.abort();
+    }
+    _historyAbortController = new AbortController();
     tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-slate-300 italic">Loading history...</td></tr>';
     try {
         const params = new URLSearchParams();
         params.set('page', window._historyPage);
         params.set('perPage', window._historyPageSize);
         if (window._historySearch) params.set('search', window._historySearch);
+        const historyFieldKeys = {
+            1: 'date_issue',
+            2: 'invoice_no',
+            3: 'waybill_no',
+            4: 'waybill_date',
+            5: 'customer_name',
+            6: 'total_amount',
+            7: 'remarks',
+        };
+        Object.entries(_historySearchFields).forEach(([colIndex, val]) => {
+            const key = historyFieldKeys[colIndex];
+            const term = String(val || '').trim();
+            if (key && term !== '') {
+                params.set('search_fields[' + key + ']', term);
+            }
+        });
         const url = (window.salesOrderRoutes?.historyDataUrl || '/admin/sales/sales-order/history-data') + '?' + params.toString();
-        const res = await fetch(url);
+        const res = await fetch(url, {
+            signal: _historyAbortController.signal,
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        });
         const r = await res.json();
+        if (requestSeq !== _historyRequestSeq) return;
         if (r.success) {
             window._historyTotalPages = r.last_page || 1;
             renderHistoryPage(r.orders || [], r.total || 0);
@@ -383,16 +458,18 @@ async function fetchHistoryPage() {
             setPagination('history', 0);
         }
     } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        if (requestSeq !== _historyRequestSeq) return;
         console.error('Error loading history:', e);
         tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-red-400 italic">Error loading history.</td></tr>';
     }
 }
 
 window.searchHistoryField = function(colIndex, value) {
-    _historySearchFields[colIndex] = value;
+    _historySearchFields[colIndex] = String(value || '').trim();
     clearTimeout(_historySearchDebounce);
     _historySearchDebounce = setTimeout(() => {
-        const parts = Object.values(_historySearchFields).filter(v => v !== '');
+        const parts = Object.values(_historySearchFields).map(v => String(v || '').trim()).filter(v => v !== '');
         window._historySearch = parts.join(' ');
         window._historyPage = 1;
         fetchHistoryPage();
