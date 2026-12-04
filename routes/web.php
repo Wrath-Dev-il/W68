@@ -13408,16 +13408,19 @@ Route::post('/admin/purchase/purchase-order/process', function (Request $request
                 ];
 
                 // Create Product Ledger Entry (IN) - This uses 'ledger' connection
+                $syncedLatestBalance = null;
                 try {
-                    // Get the latest balance from product_ledgers for this product
+                    // Get the latest chronological balance from product_ledgers for this product
                     $latestLedger = \App\Models\ProductLedger::where('product_id', $product->id)
+                        ->orderBy('date', 'desc')
+                        ->orderByRaw("COALESCE(created_at, '1970-01-01 00:00:00') DESC")
                         ->orderBy('id', 'desc')
                         ->first();
 
                     $previousBalance = $latestLedger ? $latestLedger->balance_stock : 0;
                     $newBalance = $previousBalance + $itemData['actual_quantity'];
 
-                    \App\Models\ProductLedger::create([
+                    $createdPoLedger = \App\Models\ProductLedger::create([
                     'product_id' => $product->id,
                     'supplier_id' => $supplier->id,
     'source_type' => 'purchase_order',
@@ -13439,6 +13442,12 @@ Route::post('/admin/purchase/purchase-order/process', function (Request $request
 'remarks' => 'Purchase Order Processing',
 'idempotency_key' => 'purchase_order:' . $po->id . ':item:' . $purchaseOrderItem->id,
                     ]);
+
+                    // Keep running balances accurate chronologically when PO date predates later movements.
+                    $syncedLatestBalance = \App\Services\OnlineReportProductLedgerSyncService::recalculateBalancesFromLedgerRow(
+                        (int) $product->id,
+                        (int) $createdPoLedger->id
+                    );
                 } catch (\Exception $ledgerError) {
                     // Log the error but don't stop the transaction
                     \Log::error('ProductLedger creation failed', [
@@ -13449,9 +13458,14 @@ Route::post('/admin/purchase/purchase-order/process', function (Request $request
                     throw new \Exception("Failed to create product ledger entry: " . $ledgerError->getMessage());
                 }
 
-                // Update product stock
+                // Update product stock to match the authoritative chronological ledger balance
                 if ($product) {
-                    $product->increment('on_hand', $itemData['actual_quantity']);
+                    if ($syncedLatestBalance !== null) {
+                        $product->on_hand = $syncedLatestBalance;
+                        $product->save();
+                    } else {
+                        $product->increment('on_hand', $itemData['actual_quantity']);
+                    }
                 }
             }
 
@@ -18487,6 +18501,10 @@ Route::post('/admin/sales/sales-order/check-stock', function (Request $request) 
             ]);
         }
 
+        foreach ($productIds as $stockPid) {
+            \App\Services\OnlineReportProductLedgerSyncService::healOutOfOrderProductBalance((int) $stockPid);
+        }
+
         // Build latest ledger balance map using the corrected query
         $latestCreatedAtQuery = DB::connection('ledger')
             ->table('product_ledgers as pl')
@@ -19788,6 +19806,13 @@ Route::post('/admin/sales/sales-order/report/online-generate', function (Request
 
                 $product = \App\Models\Product::on('masterlist')->find($pid);
                 if (!$product) continue;
+
+                // Heal any pre-existing out-of-order ledger balance (e.g. a back-dated
+                // PO processed after a newer Online Report) before stock validation.
+                $healedStock = \App\Services\OnlineReportProductLedgerSyncService::healOutOfOrderProductBalance($pid);
+                if ($healedStock !== null) {
+                    $product->on_hand = $healedStock;
+                }
 
                 // Bonus QTY is additional free quantity: it affects stock movement only.
                 // Billable values (quantity, actual_qty, subtotal) exclude Bonus QTY.

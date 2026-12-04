@@ -120,6 +120,10 @@ class SalesOrderLedgerService
                 }
             }
 
+            // Heal any pre-existing out-of-order ledger break (e.g. a back-dated
+            // Purchase Order processed after a newer transaction) before reading the balance.
+            OnlineReportProductLedgerSyncService::healOutOfOrderProductBalance($productId);
+
             // Get latest ledger balance for this product (locked scope)
             $latestLedger = DB::connection('ledger')
                 ->table('product_ledgers')

@@ -330,9 +330,26 @@ class OnlineReportProductLedgerSyncService
                     'quantity_in',
                     'quantity_out',
                     'balance_stock',
+                    'reference_number',
                 ]);
 
             if ($rows->isEmpty()) {
+                continue;
+            }
+
+            $inversionBreakIdx = self::findFirstInversionBreakIndex($rows);
+            if ($inversionBreakIdx !== null) {
+                $row = $rows[$inversionBreakIdx];
+                $expected = (int) ($rows[$inversionBreakIdx - 1]->balance_stock ?? 0)
+                    + (int) ($row->quantity_in ?? 0)
+                    - (int) ($row->quantity_out ?? 0);
+                $problems[] = [
+                    'product_id' => $productId,
+                    'product_ledger_id' => (int) $row->id,
+                    'reason' => 'ledger_balance_mismatch',
+                    'expected_balance' => $expected,
+                    'actual_balance' => (int) ($row->balance_stock ?? 0),
+                ];
                 continue;
             }
 
@@ -1372,57 +1389,91 @@ class OnlineReportProductLedgerSyncService
         ];
     }
 
-    private static function recalculateBalancesAfterDeletedRows(int $productId, array $deletedRows): int
+    /**
+     * Heal any broken running balance caused by an out-of-order ledger entry
+     * (for example, a back-dated Purchase Order inserted after a newer Online
+     * Report) and synchronize products.on_hand if any balance was corrected
+     * or masterlist.on_hand drifted from the chronological ledger.
+     */
+    public static function healOutOfOrderProductBalance(int $productId): ?int
     {
-        if (empty($deletedRows)) {
-            return (int) (DB::connection('ledger')->table('product_ledgers')
-                ->where('product_id', $productId)
-                ->orderByDesc('date')
-                ->orderByDesc('created_at')
-                ->orderByDesc('id')
-                ->value('balance_stock') ?? 0);
+        if ($productId <= 0) {
+            return null;
         }
 
-        usort($deletedRows, fn ($a, $b) => self::compareLedgerPosition($a, $b));
-        $earliestDeleted = $deletedRows[0];
+        $rows = self::fetchChronologicalLedgerRows($productId);
+        if ($rows->isEmpty()) {
+            return null;
+        }
 
-        $rows = DB::connection('ledger')
-            ->table('product_ledgers')
-            ->where('product_id', $productId)
-            ->orderBy('date')
-            ->orderByRaw('COALESCE(created_at, "1970-01-01 00:00:00") ASC')
-            ->orderBy('id')
-            ->get(['id', 'date', 'created_at', 'quantity_in', 'quantity_out', 'balance_stock']);
+        $inversionBreakIdx = self::findFirstInversionBreakIndex($rows);
+        if ($inversionBreakIdx !== null) {
+            $latestBalance = self::rebuildChainFromIndex($rows, $inversionBreakIdx);
+            self::syncMasterlistOnHand($productId, $latestBalance);
 
+            return $latestBalance;
+        }
+
+        $latestBalance = (int) ($rows->last()->balance_stock ?? 0);
+        $currentOnHand = DB::connection('masterlist')
+            ->table('products')
+            ->where('id', $productId)
+            ->value('on_hand');
+
+        if ($currentOnHand !== null && (int) $currentOnHand !== $latestBalance) {
+            $hasRecentMovement = $rows->contains(function ($row) {
+                $src = strtolower(trim((string) ($row->source_type ?? '')));
+                return in_array($src, ['purchase_order', 'online_report', 'sales_order', 'sales_return', 'purchase_return'], true)
+                    && (string) ($row->date ?? '') >= '2026-10-01';
+            });
+            if ($hasRecentMovement) {
+                self::syncMasterlistOnHand($productId, $latestBalance);
+
+                return $latestBalance;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Recalculate running balance_stock starting at a newly inserted or updated
+     * ledger row (plus any earlier chronological ID-inversion break), returning
+     * the latest chronological stock balance.
+     */
+    public static function recalculateBalancesFromLedgerRow(int $productId, int $ledgerId): int
+    {
+        return self::recalculateBalancesFromAffectedRow($productId, [$ledgerId]);
+    }
+
+    private static function recalculateBalancesAfterDeletedRows(int $productId, array $deletedRows): int
+    {
+        $rows = self::fetchChronologicalLedgerRows($productId);
         if ($rows->isEmpty()) {
             return 0;
         }
 
-        $startIndex = null;
-        foreach ($rows as $index => $row) {
-            if (self::compareLedgerPosition($row, $earliestDeleted) > 0) {
-                $startIndex = $index;
-                break;
+        $requestedStartIndex = null;
+        if (!empty($deletedRows)) {
+            usort($deletedRows, fn ($a, $b) => self::compareLedgerPosition($a, $b));
+            $earliestDeleted = $deletedRows[0];
+
+            foreach ($rows as $index => $row) {
+                if (self::compareLedgerPosition($row, $earliestDeleted) > 0) {
+                    $requestedStartIndex = $index;
+                    break;
+                }
             }
         }
 
-        if ($startIndex === null) {
+        $inversionBreakIdx = self::findFirstInversionBreakIndex($rows);
+        $effectiveStartIndex = self::resolveEffectiveStartIndex($requestedStartIndex, $inversionBreakIdx);
+
+        if ($effectiveStartIndex === null) {
             return (int) ($rows->last()->balance_stock ?? 0);
         }
 
-        $balance = $startIndex > 0 ? (int) ($rows[$startIndex - 1]->balance_stock ?? 0) : 0;
-        for ($i = $startIndex, $count = $rows->count(); $i < $count; $i++) {
-            $row = $rows[$i];
-            $balance += (int) ($row->quantity_in ?? 0) - (int) ($row->quantity_out ?? 0);
-            if ((int) ($row->balance_stock ?? 0) !== $balance) {
-                DB::connection('ledger')->table('product_ledgers')->where('id', $row->id)->update([
-                    'balance_stock' => $balance,
-                    'updated_at' => self::nowManila(),
-                ]);
-            }
-        }
-
-        return $balance;
+        return self::rebuildChainFromIndex($rows, $effectiveStartIndex);
     }
 
     private static function compareLedgerPosition($left, $right): int
@@ -1453,40 +1504,164 @@ class OnlineReportProductLedgerSyncService
 
     private static function recalculateBalancesFromAffectedRow(int $productId, array $affectedLedgerIds): int
     {
+        $rows = self::fetchChronologicalLedgerRows($productId);
+        if ($rows->isEmpty()) {
+            return 0;
+        }
+
         $affected = array_fill_keys(array_map('intval', $affectedLedgerIds), true);
-        $rows = DB::connection('ledger')
+        $requestedStartIndex = null;
+        foreach ($rows as $index => $row) {
+            if (isset($affected[(int) $row->id])) {
+                $requestedStartIndex = $index;
+                break;
+            }
+        }
+
+        $inversionBreakIdx = self::findFirstInversionBreakIndex($rows);
+        $effectiveStartIndex = self::resolveEffectiveStartIndex($requestedStartIndex, $inversionBreakIdx);
+
+        if ($effectiveStartIndex === null) {
+            return (int) ($rows->last()->balance_stock ?? 0);
+        }
+
+        return self::rebuildChainFromIndex($rows, $effectiveStartIndex);
+    }
+
+    private static function fetchChronologicalLedgerRows(int $productId)
+    {
+        return DB::connection('ledger')
             ->table('product_ledgers')
             ->where('product_id', $productId)
             ->orderBy('date')
             ->orderByRaw('COALESCE(created_at, "1970-01-01 00:00:00") ASC')
             ->orderBy('id')
-            ->get(['id', 'quantity_in', 'quantity_out', 'balance_stock']);
+            ->get([
+                'id',
+                'date',
+                'created_at',
+                'source_type',
+                'reference_number',
+                'quantity_in',
+                'quantity_out',
+                'balance_stock',
+            ]);
+    }
 
-        $startIndex = null;
-        foreach ($rows as $index => $row) {
-            if (isset($affected[(int) $row->id])) {
-                $startIndex = $index;
-                break;
+    /**
+     * Detect the earliest chronological balance mismatch caused by an out-of-order
+     * (higher-ID inserted earlier by date) ledger movement after the latest physical
+     * INVENTORY-ADJUSTMENT anchor.
+     */
+    private static function findFirstInversionBreakIndex($rows): ?int
+    {
+        $count = $rows->count();
+        if ($count < 2) {
+            return null;
+        }
+
+        $lastAdjIdx = -1;
+        foreach ($rows as $idx => $row) {
+            if (trim((string) ($row->reference_number ?? '')) === 'INVENTORY-ADJUSTMENT') {
+                $lastAdjIdx = $idx;
             }
         }
 
-        if ($startIndex === null) {
-            return (int) ($rows->last()->balance_stock ?? 0);
+        $minLaterId = [];
+        $currentMinId = PHP_INT_MAX;
+        for ($i = $count - 1; $i >= 0; $i--) {
+            $minLaterId[$i] = $currentMinId;
+            $currentMinId = min($currentMinId, (int) ($rows[$i]->id ?? 0));
         }
 
-        $balance = $startIndex > 0 ? (int) $rows[$startIndex - 1]->balance_stock : 0;
-        for ($i = $startIndex, $count = $rows->count(); $i < $count; $i++) {
+        $maxPrevId = [];
+        $currentMaxId = 0;
+        for ($i = 0; $i < $count; $i++) {
+            $maxPrevId[$i] = $currentMaxId;
+            $currentMaxId = max($currentMaxId, (int) ($rows[$i]->id ?? 0));
+        }
+
+        $scanStart = max(1, $lastAdjIdx + 1);
+        for ($i = $scanStart; $i < $count; $i++) {
             $row = $rows[$i];
-            $balance += (int) $row->quantity_in - (int) $row->quantity_out;
-            if ((int) $row->balance_stock !== $balance) {
+            $prevBalance = (int) ($rows[$i - 1]->balance_stock ?? 0);
+            $expected = $prevBalance + (int) ($row->quantity_in ?? 0) - (int) ($row->quantity_out ?? 0);
+            if ((int) ($row->balance_stock ?? 0) === $expected) {
+                continue;
+            }
+
+            $rowId = (int) ($row->id ?? 0);
+            if ($rowId > $minLaterId[$i] || $maxPrevId[$i] > $rowId) {
+                return $i;
+            }
+        }
+
+        return null;
+    }
+
+    private static function resolveEffectiveStartIndex(?int $requestedStartIndex, ?int $inversionBreakIdx): ?int
+    {
+        if ($requestedStartIndex === null && $inversionBreakIdx === null) {
+            return null;
+        }
+        if ($requestedStartIndex === null) {
+            return $inversionBreakIdx;
+        }
+        if ($inversionBreakIdx === null) {
+            return $requestedStartIndex;
+        }
+
+        return min($requestedStartIndex, $inversionBreakIdx);
+    }
+
+    private static function rebuildChainFromIndex($rows, int $startIndex): int
+    {
+        $count = $rows->count();
+        if ($count === 0) {
+            return 0;
+        }
+
+        if ($startIndex <= 0) {
+            if ($count >= 2 && (int) ($rows[0]->id ?? 0) > (int) ($rows[1]->id ?? 0)) {
+                // Row 0 was back-dated before the previous earliest row (now row 1).
+                $balance = (int) ($rows[1]->balance_stock ?? 0)
+                    - ((int) ($rows[1]->quantity_in ?? 0) - (int) ($rows[1]->quantity_out ?? 0));
+            } else {
+                $balance = 0;
+            }
+            $startIndex = 0;
+        } else {
+            $balance = (int) ($rows[$startIndex - 1]->balance_stock ?? 0);
+        }
+
+        $now = self::nowManila();
+        for ($i = $startIndex; $i < $count; $i++) {
+            $row = $rows[$i];
+            $balance += (int) ($row->quantity_in ?? 0) - (int) ($row->quantity_out ?? 0);
+            if ((int) ($row->balance_stock ?? 0) !== $balance) {
                 DB::connection('ledger')->table('product_ledgers')->where('id', $row->id)->update([
                     'balance_stock' => $balance,
-                    'updated_at' => self::nowManila(),
+                    'updated_at' => $now,
                 ]);
             }
         }
 
         return $balance;
+    }
+
+    private static function syncMasterlistOnHand(int $productId, int $balance): void
+    {
+        try {
+            DB::connection('masterlist')->table('products')
+                ->where('id', $productId)
+                ->update([
+                    'on_hand' => $balance,
+                    'updated_at' => self::nowManila(),
+                ]);
+            ProductStockSyncService::clearProductMasterStatsCache();
+        } catch (\Throwable $ignored) {
+            // Product Ledger remains authoritative.
+        }
     }
 
     private static function expectedStructure(object $report): array
