@@ -42,6 +42,9 @@ window.switchTab = switchTab;
 window.openHistoryViewModal = openHistoryViewModal;
 window.applyHistoryFilters = applyHistoryFilters;
 window.resetHistoryFilters = resetHistoryFilters;
+window.deleteHistoryPO = deleteHistoryPO;
+window.confirmPODelete = confirmPODelete;
+window.closePODeleteConfirmModal = closePODeleteConfirmModal;
 window.addInvoiceInput = addInvoiceInput;
 window.toggleAllPOItems = toggleAllPOItems;
 // openEditHistoryModal and printHistoryPO are already assigned to window at their definition sites
@@ -1505,33 +1508,171 @@ async function postPurchaseOrderJson(url, payload = {}) {
     return result;
 }
 
-async function deleteHistoryPO(poId) {
+let pendingPODeleteId = null;
+
+function ensurePODeleteConfirmModal() {
+    let modal = document.getElementById('po-delete-confirm-modal');
+    if (modal) return modal;
+
+    modal = document.createElement('div');
+    modal.id = 'po-delete-confirm-modal';
+    modal.className = 'fixed inset-0 z-[530] hidden flex items-center justify-center';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.innerHTML = `
+        <div onclick="closePODeleteConfirmModal()" class="fixed inset-0 bg-slate-950/80 transition-opacity backdrop-blur-sm z-[530]"></div>
+        <div class="relative bg-white rounded-3xl shadow-2xl max-w-lg w-full mx-4 overflow-hidden modal-animate-in z-[531] border-t-8 border-red-600">
+            <div class="bg-maroon p-5 flex items-center justify-between text-white border-b-4 border-gold">
+                <div class="flex items-center gap-3">
+                    <i data-lucide="triangle-alert" class="w-6 h-6 text-gold"></i>
+                    <h3 class="text-base font-extrabold uppercase tracking-widest">Delete Purchase Order</h3>
+                </div>
+                <button type="button" onclick="closePODeleteConfirmModal()" class="text-white/80 hover:text-white p-2 rounded-xl bg-white/10">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <div class="p-6 space-y-5">
+                <div class="rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-800 leading-relaxed">
+                    <p class="font-extrabold uppercase tracking-wide mb-2">This action cannot be undone.</p>
+                    <p>Deleting this Purchase Order will permanently delete its product ledger entries, supplier ledger items, supplier ledgers, and any linked purchase returns.</p>
+                    <p class="mt-3">Product on-hand quantities will be recalculated.</p>
+                </div>
+                <p id="po-delete-error" class="hidden text-sm font-semibold text-red-600"></p>
+                <div class="flex gap-3">
+                    <button type="button" onclick="closePODeleteConfirmModal()" class="flex-1 px-4 py-3 bg-slate-100 text-slate-600 rounded-2xl text-xs font-bold hover:bg-slate-200 uppercase tracking-widest">Cancel</button>
+                    <button id="po-delete-confirm-btn" type="button" onclick="confirmPODelete()" class="flex-1 px-4 py-3 bg-red-600 text-white rounded-2xl text-xs font-bold hover:bg-red-700 uppercase tracking-widest shadow-lg">Yes, Delete</button>
+                </div>
+            </div>
+        </div>`;
+    document.body.appendChild(modal);
+    return modal;
+}
+
+function openPODeleteConfirmModal(poId) {
+    if (!poId) return;
+
+    pendingPODeleteId = poId;
+    ensurePODeleteConfirmModal();
+
+    const error = document.getElementById('po-delete-error');
+    if (error) {
+        error.textContent = '';
+        error.classList.add('hidden');
+    }
+
+    const button = document.getElementById('po-delete-confirm-btn');
+    if (button) {
+        button.disabled = false;
+        button.textContent = 'Yes, Delete';
+        button.classList.remove('opacity-60', 'cursor-not-allowed');
+    }
+
+    toggleModal('po-delete-confirm-modal', true);
+    if (window.lucide) window.lucide.createIcons();
+    button?.focus();
+}
+
+function closePODeleteConfirmModal() {
+    toggleModal('po-delete-confirm-modal', false);
+    pendingPODeleteId = null;
+}
+
+function deleteHistoryPO(poId) {
+    openPODeleteConfirmModal(poId);
+}
+
+async function confirmPODelete() {
+    const poId = pendingPODeleteId;
     if (!poId) return;
 
     const deleteUrl = (window.purchaseRoutes && window.purchaseRoutes.deleteHistoryUrl
         ? window.purchaseRoutes.deleteHistoryUrl
         : '').replace(':poId', poId);
 
+    const error = document.getElementById('po-delete-error');
+    const button = document.getElementById('po-delete-confirm-btn');
+
     if (!deleteUrl) {
-        alert('Delete route is not configured.');
+        if (error) {
+            error.textContent = 'Delete route is not configured.';
+            error.classList.remove('hidden');
+        }
         return;
     }
 
-    const confirmed = confirm(
-        'Delete this Purchase Order permanently?\n\n' +
-        'This will also permanently delete its product ledger entries, supplier ledger items, supplier ledgers, and any linked purchase returns. Product on-hand quantities will be recalculated.\n\n' +
-        'This cannot be undone.'
-    );
+    if (error) {
+        error.textContent = '';
+        error.classList.add('hidden');
+    }
 
-    if (!confirmed) return;
+    if (button) {
+        button.disabled = true;
+        button.textContent = 'Deleting...';
+        button.classList.add('opacity-60', 'cursor-not-allowed');
+    }
 
     try {
         const result = await postPurchaseOrderJson(deleteUrl);
-        alert(result.message || 'Purchase Order deleted successfully.');
-        await fetchHistoryOrders(window.historyPage || 1);
-    } catch (error) {
-        alert(error.message || 'Failed to delete Purchase Order.');
+        toggleModal('po-delete-confirm-modal', false);
+        pendingPODeleteId = null;
+        showPODeleteSuccess(result.message || 'Purchase Order deleted successfully.');
+    } catch (deleteError) {
+        if (error) {
+            error.textContent = deleteError.message || 'Failed to delete Purchase Order.';
+            error.classList.remove('hidden');
+        }
+
+        if (button) {
+            button.disabled = false;
+            button.textContent = 'Yes, Delete';
+            button.classList.remove('opacity-60', 'cursor-not-allowed');
+        }
     }
+}
+
+function ensurePODeleteSuccessModal() {
+    let modal = document.getElementById('po-delete-success-modal');
+    if (modal) return modal;
+
+    modal = document.createElement('div');
+    modal.id = 'po-delete-success-modal';
+    modal.className = 'fixed inset-0 z-[530] hidden flex items-center justify-center';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.innerHTML = `
+        <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[530]"></div>
+        <div class="relative bg-white rounded-3xl shadow-2xl max-w-lg w-full mx-4 overflow-hidden modal-animate-in z-[531] border-t-8 border-gold">
+            <div class="bg-maroon p-5 flex items-center gap-3 text-white border-b-4 border-gold">
+                <i data-lucide="check-circle-2" class="w-6 h-6 text-gold"></i>
+                <h3 class="text-base font-extrabold uppercase tracking-widest">Purchase Order Deleted</h3>
+            </div>
+            <div class="p-6 space-y-5">
+                <p id="po-delete-success-msg" class="text-sm text-slate-600 leading-relaxed"></p>
+                <p class="text-xs text-slate-400">Click OK to reload the page and refresh the purchase history.</p>
+                <button type="button" onclick="window.location.reload()" class="w-full px-4 py-3 bg-maroon text-white rounded-2xl text-xs font-bold hover:bg-maroon/90 uppercase tracking-widest shadow-lg">OK</button>
+            </div>
+        </div>`;
+    document.body.appendChild(modal);
+    return modal;
+}
+
+function showPODeleteSuccess(message) {
+    ensurePODeleteSuccessModal();
+
+    const successMessageElement = document.getElementById('po-delete-success-msg');
+    const successModal = document.getElementById('po-delete-success-modal');
+
+    if (!successModal || !successMessageElement) {
+        alert(message + '\n\nThe page will now reload.');
+        window.location.reload();
+        return;
+    }
+
+    successMessageElement.textContent = message;
+    toggleModal('po-delete-success-modal', true);
+
+    if (window.lucide) window.lucide.createIcons();
+    successModal.querySelector('button')?.focus();
 }
 
 async function runTimedPOSync(requestCallback) {
