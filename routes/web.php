@@ -2690,6 +2690,7 @@ Route::prefix('special')->name('special.')->group(function () {
     Route::match(['GET', 'POST'], '/purchase/purchase-order/dashboard', fn () => hatdogRegularProxyToAdminRoute('admin.purchase-order.dashboard'))->name('purchase-order.dashboard');
     Route::match(['GET', 'POST'], '/purchase/purchase-order/active', fn () => hatdogRegularProxyToAdminRoute('admin.purchase-order.active'))->name('purchase-order.active');
     Route::match(['GET', 'POST'], '/purchase/purchase-order/history', fn () => hatdogRegularProxyToAdminRoute('admin.purchase-order.history'))->name('purchase-order.history');
+    Route::post('/purchase/purchase-order/delete/{poId}', fn ($poId) => hatdogRegularProxyToAdminRoute('admin.purchase-order.delete', ['poId' => $poId]))->name('purchase-order.delete');
     Route::match(['GET', 'POST'], '/purchase/purchase-order/items/{id}', fn ($id) => hatdogRegularProxyToAdminRoute('admin.purchase-order.items', ['purchaseNoteId' => $id]))->name('purchase-order.items');
     Route::post('/purchase/purchase-order/force-close/{purchaseNoteId}/passcode', fn ($purchaseNoteId) => hatdogRegularProxyToAdminRoute('admin.purchase-order.force-close.passcode', ['purchaseNoteId' => $purchaseNoteId]))->name('purchase-order.force-close.passcode');
     Route::post('/purchase/purchase-order/force-close/{purchaseNoteId}', fn ($purchaseNoteId) => hatdogRegularProxyToAdminRoute('admin.purchase-order.force-close.submit', ['purchaseNoteId' => $purchaseNoteId]))->name('purchase-order.force-close.submit');
@@ -3997,6 +3998,7 @@ Route::prefix('regular')->name('regular.')->group(function () {
     Route::match(['GET', 'POST'], '/purchase/purchase-order/dashboard', fn () => hatdogRegularProxyToAdminRoute('admin.purchase-order.dashboard'))->name('purchase-order.dashboard');
     Route::match(['GET', 'POST'], '/purchase/purchase-order/active', fn () => hatdogRegularProxyToAdminRoute('admin.purchase-order.active'))->name('purchase-order.active');
     Route::match(['GET', 'POST'], '/purchase/purchase-order/history', fn () => hatdogRegularProxyToAdminRoute('admin.purchase-order.history'))->name('purchase-order.history');
+    Route::post('/purchase/purchase-order/delete/{poId}', fn ($poId) => hatdogRegularProxyToAdminRoute('admin.purchase-order.delete', ['poId' => $poId]))->name('purchase-order.delete');
     Route::match(['GET', 'POST'], '/purchase/purchase-order/items/{id}', fn ($id) => hatdogRegularProxyToAdminRoute('admin.purchase-order.items', ['purchaseNoteId' => $id]))->name('purchase-order.items');
     Route::post('/purchase/purchase-order/force-close/{purchaseNoteId}/passcode', fn ($purchaseNoteId) => hatdogRegularProxyToAdminRoute('admin.purchase-order.force-close.passcode', ['purchaseNoteId' => $purchaseNoteId]))->name('purchase-order.force-close.passcode');
     Route::post('/purchase/purchase-order/force-close/{purchaseNoteId}', fn ($purchaseNoteId) => hatdogRegularProxyToAdminRoute('admin.purchase-order.force-close.submit', ['purchaseNoteId' => $purchaseNoteId]))->name('purchase-order.force-close.submit');
@@ -12566,6 +12568,82 @@ Route::get('/admin/purchase/purchase-order/history', function (Request $request)
         return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
     }
 })->name('admin.purchase-order.history');
+
+// Permanently delete a Purchase Order from history together with its inventory
+// and supplier ledger movements, then recalculate the affected products' on_hand.
+Route::post('/admin/purchase/purchase-order/delete/{poId}', function ($poId) {
+    $user = session('user');
+    if (!$user) {
+        return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
+    }
+
+    $po = \App\Models\PurchaseOrder::with(['items', 'supplier'])->find($poId);
+    if (!$po) {
+        return response()->json(['success' => false, 'message' => 'Purchase Order not found.'], 404);
+    }
+
+    DB::connection('purchase')->beginTransaction();
+    DB::connection('ledger')->beginTransaction();
+    DB::connection('masterlist')->beginTransaction();
+
+    $poBefore = $po->toArray();
+    $poBeforeItems = $po->items->map(fn ($item) => $item->toArray())->values()->all();
+
+    try {
+        $deleted = app(\App\Services\PurchaseOrderDeletionService::class)
+            ->deletePurchaseOrders([$po]);
+
+        $actor = hatdogAuditActor($user);
+        $recordName = trim((string) (($po->supplier->name ?? '') . ' - ' . ($po->po_number ?? $po->id)));
+
+        hatdogWriteAuditTrail([
+            'module' => 'purchase_order',
+            'action' => 'Deleted',
+            'source_connection' => 'purchase',
+            'source_table' => 'purchase_orders',
+            'source_id' => $po->id,
+            'display_id' => (string) ($po->po_number ?? $po->id),
+            'record_name' => $recordName,
+            'user_name' => $actor['name'],
+            'user_identifier' => $actor['identifier'],
+            'audit_data' => [
+                'before' => $poBefore,
+                'items' => $poBeforeItems,
+                'deleted_counts' => $deleted,
+            ],
+        ]);
+
+        DB::connection('purchase')->commit();
+        DB::connection('ledger')->commit();
+        DB::connection('masterlist')->commit();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Purchase Order deleted. Product ledgers, supplier ledgers, and supplier ledger items were removed, and product on-hand quantities were recalculated.',
+            'deleted' => $deleted,
+        ]);
+    } catch (\Throwable $e) {
+        foreach (['purchase', 'ledger', 'masterlist'] as $connection) {
+            try {
+                if (DB::connection($connection)->transactionLevel() > 0) {
+                    DB::connection($connection)->rollBack();
+                }
+            } catch (\Throwable $rollbackError) {
+                \Log::warning('Purchase Order delete rollback failed', [
+                    'connection' => $connection,
+                    'error' => $rollbackError->getMessage(),
+                ]);
+            }
+        }
+
+        \Log::error('Purchase Order delete error: ' . $e->getMessage());
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to delete Purchase Order: ' . $e->getMessage(),
+        ], 422);
+    }
+})->name('admin.purchase-order.delete');
 
 // Fetch Purchase Order Items for History View Modal
 Route::get('/admin/purchase/purchase-order/po-items/{poId}', function (Request $request, $poId) {

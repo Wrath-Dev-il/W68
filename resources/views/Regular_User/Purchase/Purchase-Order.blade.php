@@ -56,6 +56,7 @@
         poItemsUrl: '{{ route("regular.purchase-order.po-items", ["poId" => ":poId"]) }}',
         poDetailUrl: '{{ route("regular.purchase-order.detail", ["poId" => ":poId"]) }}',
         forceCloseUrl: '{{ route("regular.purchase-order.force-close.submit", ["purchaseNoteId" => ":purchaseNoteId"]) }}',
+        deleteHistoryUrl: '{{ route("regular.purchase-order.delete", ["poId" => ":poId"]) }}',
     };
     window.purchaseOrderForceCloseEnabled = true;
 </script>
@@ -1437,6 +1438,7 @@
             poItemsUrl: '{{ route("regular.purchase-order.po-items", ["poId" => ":poId"]) }}',
             poDetailUrl: '{{ route("regular.purchase-order.detail", ["poId" => ":poId"]) }}',
             forceCloseUrl: '{{ route("regular.purchase-order.force-close.submit", ["purchaseNoteId" => ":purchaseNoteId"]) }}',
+            deleteHistoryUrl: '{{ route("regular.purchase-order.delete", ["poId" => ":poId"]) }}'
         };
     </script>
     <script src="{{ asset('js/Purchase-Order.js') }}?v={{ time() }}"></script>

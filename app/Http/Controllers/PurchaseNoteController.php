@@ -13,6 +13,7 @@ use App\Models\PurchaseReturn;
 use App\Models\PurchaseReturnItem;
 use App\Models\ViberListItem;
 use App\Services\PurchaseNoteStatusService;
+use App\Services\PurchaseOrderDeletionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -1751,15 +1752,32 @@ class PurchaseNoteController extends Controller
 
             DB::connection('purchase')->beginTransaction();
             DB::connection('ledger')->beginTransaction();
+            DB::connection('masterlist')->beginTransaction();
 
             $purchaseNote = PurchaseNote::with(['items', 'supplier'])->lockForUpdate()->findOrFail($id);
             $items = $purchaseNote->items->map(fn ($item) => $item->toArray())->values()->all();
             $supplierName = (string) optional($purchaseNote->supplier)->name;
             $auditSnapshot = $this->buildPurchaseNoteAuditSnapshot($purchaseNote);
 
-            // Fetch related records BEFORE cascade delete
-            $pnNumber = $purchaseNote->purchase_note_number;
-            $relatedPOs = PurchaseOrder::where('po_number', $pnNumber)->get();
+            // Fetch related records BEFORE cascade delete. Purchase Orders link
+            // back to the note through reference_number (the trans_no entered
+            // during PO processing); po_number is a separate 7-digit number.
+            $pnNumber = trim((string) $purchaseNote->purchase_note_number);
+            $pnReference = trim((string) $purchaseNote->reference_number);
+            $linkValues = collect([$pnNumber, $pnReference])->filter()->unique()->values();
+
+            $relatedPOs = $linkValues->isEmpty()
+                ? collect()
+                : PurchaseOrder::where(function ($query) use ($linkValues, $pnNumber) {
+                    $query->whereIn('reference_number', $linkValues->all());
+
+                    if ($pnNumber !== '') {
+                        // Preserve compatibility with legacy rows that stored the
+                        // note number directly in po_number.
+                        $query->orWhere('po_number', $pnNumber);
+                    }
+                })->get();
+
             $relatedPOItems = collect();
             $relatedReturns = collect();
             $relatedReturnItems = collect();
@@ -1829,42 +1847,39 @@ class PurchaseNoteController extends Controller
                     'updated_at' => now(),
                 ]);
 
+            // Permanently remove the PO/return rows and all inventory/supplier
+            // ledger movements they created, then recalculate on_hand from the
+            // remaining chronological product ledger.
+            $ledgerResult = app(PurchaseOrderDeletionService::class)
+                ->deletePurchaseOrders($relatedPOs, $relatedReturns);
+
             $deletedCounts = [
                 'purchase_notes' => 1,
                 'purchase_note_items' => count($items),
-                'purchase_orders' => $relatedPOs->count(),
-                'purchase_order_items' => $relatedPOItems->count(),
-                'purchase_returns' => $relatedReturns->count(),
-                'purchase_return_items' => $relatedReturnItems->count(),
+                'purchase_orders' => $ledgerResult['purchase_orders'],
+                'purchase_order_items' => $ledgerResult['purchase_order_items'],
+                'purchase_returns' => $ledgerResult['purchase_returns'],
+                'purchase_return_items' => $ledgerResult['purchase_return_items'],
+                'product_ledgers' => $ledgerResult['product_ledgers'],
+                'supplier_ledgers' => $ledgerResult['supplier_ledgers'],
+                'supplier_ledger_items' => $ledgerResult['supplier_ledger_items'],
                 'viber_list_items_released' => $releasedViberItems,
             ];
-
-            // FK-safe order: return items → returns → PO items → POs → note items → note
-            if ($relatedReturnItems->isNotEmpty()) {
-                PurchaseReturnItem::whereIn('id', $relatedReturnItems->pluck('id'))->delete();
-            }
-            if ($relatedReturns->isNotEmpty()) {
-                PurchaseReturn::whereIn('id', $relatedReturns->pluck('id'))->delete();
-            }
-            if ($relatedPOItems->isNotEmpty()) {
-                PurchaseOrderItem::whereIn('id', $relatedPOItems->pluck('id'))->delete();
-            }
-            if ($relatedPOs->isNotEmpty()) {
-                PurchaseOrder::whereIn('id', $relatedPOs->pluck('id'))->delete();
-            }
 
             $purchaseNote->items()->delete();
             $purchaseNote->delete();
 
-            DB::connection('ledger')->commit();
             DB::connection('purchase')->commit();
+            DB::connection('ledger')->commit();
+            DB::connection('masterlist')->commit();
 
             return response()->json([
                 'success' => true,
-                'message' => 'Purchase Note and all related records archived and deleted successfully. Linked Viber items were released and their note ID was returned to NULL.',
+                'message' => 'Purchase Note and all related records were archived and deleted. Product ledgers, supplier ledgers, and supplier ledger items were permanently removed, and product on-hand quantities were recalculated. Linked Viber items were released.',
                 'deleted' => $deletedCounts,
             ]);
         } catch (\Exception $e) {
+            if (DB::connection('masterlist')->transactionLevel() > 0) DB::connection('masterlist')->rollBack();
             if (DB::connection('ledger')->transactionLevel() > 0) DB::connection('ledger')->rollBack();
             if (DB::connection('purchase')->transactionLevel() > 0) DB::connection('purchase')->rollBack();
             Log::error('Purchase Note Delete Error: ' . $e->getMessage());

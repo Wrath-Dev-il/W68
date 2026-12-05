@@ -258,6 +258,9 @@ function renderHistoryOrders(orders) {
                     <button onclick="printHistoryPO(${o.id})" class="p-2 bg-maroon hover:bg-maroon/90 text-white rounded-lg transition-all shadow-sm" title="Print">
                         <i data-lucide="printer" class="w-4 h-4"></i>
                     </button>
+                    <button onclick="deleteHistoryPO(${o.id})" class="p-2 bg-red-600 hover:bg-red-700 text-white rounded-lg transition-all shadow-sm" title="Delete">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    </button>
                 </div>
             </td>
         </tr>`;
@@ -1500,6 +1503,35 @@ async function postPurchaseOrderJson(url, payload = {}) {
     }
 
     return result;
+}
+
+async function deleteHistoryPO(poId) {
+    if (!poId) return;
+
+    const deleteUrl = (window.purchaseRoutes && window.purchaseRoutes.deleteHistoryUrl
+        ? window.purchaseRoutes.deleteHistoryUrl
+        : '').replace(':poId', poId);
+
+    if (!deleteUrl) {
+        alert('Delete route is not configured.');
+        return;
+    }
+
+    const confirmed = confirm(
+        'Delete this Purchase Order permanently?\n\n' +
+        'This will also permanently delete its product ledger entries, supplier ledger items, supplier ledgers, and any linked purchase returns. Product on-hand quantities will be recalculated.\n\n' +
+        'This cannot be undone.'
+    );
+
+    if (!confirmed) return;
+
+    try {
+        const result = await postPurchaseOrderJson(deleteUrl);
+        alert(result.message || 'Purchase Order deleted successfully.');
+        await fetchHistoryOrders(window.historyPage || 1);
+    } catch (error) {
+        alert(error.message || 'Failed to delete Purchase Order.');
+    }
 }
 
 async function runTimedPOSync(requestCallback) {

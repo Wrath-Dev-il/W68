@@ -3031,7 +3031,7 @@ window.handleEdit = async function(id) {
  * Handle Delete
  */
 window.handleDelete = function(id) {
-    confirmAction('Delete Record', 'Deleting this Purchase Note will also archive all related Purchase Orders, Purchase Order Items, Purchase Returns, and Return Items. These can be restored later from the Archived page. Continue?', async () => {
+    confirmAction('Delete Record', 'Deleting this Purchase Note will archive the note and its related Purchase Order/Return snapshots for 30 days. However, its product ledger entries, supplier ledger items, and supplier ledgers will be permanently deleted, and product on-hand quantities will be recalculated. Continue?', async () => {
         try {
             const url = window.purchaseRoutes.delete.replace(':id', id);
             const res = await fetch(url, {

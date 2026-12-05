@@ -59,6 +59,7 @@
         poDetailUrl: '{{ route("special.purchase-order.detail", ["poId" => ":poId"]) }}',
         resyncCostsUrl: '{{ route("special.purchase-order.resync-product-costs", ["poId" => ":poId"]) }}',
         forceCloseUrl: '{{ route("special.purchase-order.force-close.submit", ["purchaseNoteId" => ":purchaseNoteId"]) }}',
+        deleteHistoryUrl: '{{ route("special.purchase-order.delete", ["poId" => ":poId"]) }}',
     };
     window.purchaseOrderForceCloseEnabled = true;
 </script>
@@ -1425,7 +1426,8 @@
             poItemsUrl: '{{ route("special.purchase-order.po-items", ["poId" => ":poId"]) }}',
             poDetailUrl: '{{ route("special.purchase-order.detail", ["poId" => ":poId"]) }}',
         resyncCostsUrl: '{{ route("special.purchase-order.resync-product-costs", ["poId" => ":poId"]) }}',
-            forceCloseUrl: '{{ route("special.purchase-order.force-close.submit", ["purchaseNoteId" => ":purchaseNoteId"]) }}'
+            forceCloseUrl: '{{ route("special.purchase-order.force-close.submit", ["purchaseNoteId" => ":purchaseNoteId"]) }}',
+            deleteHistoryUrl: '{{ route("special.purchase-order.delete", ["poId" => ":poId"]) }}'
         };
         window.purchaseOrderForceCloseEnabled = true;
     </script>

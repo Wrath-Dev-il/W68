@@ -55,6 +55,7 @@
         poDetailUrl: '{{ route("admin.purchase-order.detail", ["poId" => ":poId"]) }}',
         forceCloseUrl: '{{ route("admin.purchase-order.force-close.submit", ["purchaseNoteId" => ":purchaseNoteId"]) }}',
         resyncCostsUrl: '{{ route("admin.purchase-order.resync-product-costs", ["poId" => ":poId"]) }}',
+        deleteHistoryUrl: '{{ route("admin.purchase-order.delete", ["poId" => ":poId"]) }}',
     };
     window.purchaseOrderForceCloseEnabled = true;
 </script>
@@ -1435,7 +1436,8 @@
             poItemsUrl: '{{ route("admin.purchase-order.po-items", ["poId" => ":poId"]) }}',
             poDetailUrl: '{{ route("admin.purchase-order.detail", ["poId" => ":poId"]) }}',
             forceCloseUrl: '{{ route("admin.purchase-order.force-close.submit", ["purchaseNoteId" => ":purchaseNoteId"]) }}',
-            resyncCostsUrl: '{{ route("admin.purchase-order.resync-product-costs", ["poId" => ":poId"]) }}'
+            resyncCostsUrl: '{{ route("admin.purchase-order.resync-product-costs", ["poId" => ":poId"]) }}',
+            deleteHistoryUrl: '{{ route("admin.purchase-order.delete", ["poId" => ":poId"]) }}'
         };
     </script>
     <script src="{{ asset('js/Purchase-Order.js') }}?v={{ time() }}"></script>
