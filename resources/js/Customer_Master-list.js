@@ -997,6 +997,7 @@ window.openViewModal = async function(id) {
     const bank = c.bank || {};
     currentCustomerHistoryId = Number(id);
     currentPortalCustomerId = Number(id);
+    resetCustomerHistoryDateRange();
     currentPortalAuthorization = null;
     currentPortalLoadId = null;
     resetPortalAccessUi();
@@ -2854,6 +2855,47 @@ window.saveCustomerNotes = async function() {
         if (requestNo === customerNotesSaveRequest) setCustomerNotesStatus('Save failed', 'error');
     }
 }
+
+function customerHistoryDateValue(value) {
+    const match = safeString(value).trim().match(/^\d{4}-\d{2}-\d{2}/);
+    return match ? match[0] : '';
+}
+
+function resetCustomerHistoryDateRange() {
+    const fromEl = document.getElementById('customer-history-from');
+    const toEl = document.getElementById('customer-history-to');
+    if (fromEl) fromEl.value = '';
+    if (toEl) toEl.value = '';
+}
+
+window.applyCustomerHistoryDateRange = function() {
+    const fromEl = document.getElementById('customer-history-from');
+    const toEl = document.getElementById('customer-history-to');
+    const from = safeString(fromEl?.value).trim();
+    const to = safeString(toEl?.value).trim();
+
+    if (from && to && from > to) {
+        alert('The "From" date must be on or before the "To" date.');
+        return;
+    }
+
+    const inRange = (value) => {
+        const date = customerHistoryDateValue(value);
+        if (!from && !to) return true;
+        if (!date) return false;
+        if (from && date < from) return false;
+        if (to && date > to) return false;
+        return true;
+    };
+
+    const purchases = (window._purchaseHistoryData || []).filter(row => inRange(row.date));
+    const ledgerRows = (ledgerData || []).filter(row => inRange(row.date));
+
+    renderPurchaseHistory(purchases);
+    renderLedger(ledgerRows);
+    filterPurchaseSearch();
+    filterLedgerSearch();
+};
 
 function renderPurchaseHistory(data) {
     const tbody = document.getElementById('purchase-history-tbody');

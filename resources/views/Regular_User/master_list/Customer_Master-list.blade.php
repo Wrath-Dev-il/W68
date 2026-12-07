@@ -331,9 +331,9 @@
                         <div class="flex-1 p-6 overflow-hidden flex flex-col space-y-4">
                             <!-- Filters -->
                             <div id="customer-history-filters" class="flex items-center gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200 shadow-sm">
-                                <div class="flex items-center gap-2"><span class="text-[10px] font-bold text-slate-400">From</span><input type="date" class="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none"></div>
-                                <div class="flex items-center gap-2"><span class="text-[10px] font-bold text-slate-400">To</span><input type="date" class="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none"></div>
-                                <button class="px-4 py-1.5 bg-maroon text-white text-[10px] font-bold rounded-lg shadow-md">Apply</button>
+                                <div class="flex items-center gap-2"><span class="text-[10px] font-bold text-slate-400">From</span><input type="date" id="customer-history-from" class="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none"></div>
+                                <div class="flex items-center gap-2"><span class="text-[10px] font-bold text-slate-400">To</span><input type="date" id="customer-history-to" class="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none"></div>
+                                <button onclick="applyCustomerHistoryDateRange()" class="px-4 py-1.5 bg-maroon text-white text-[10px] font-bold rounded-lg shadow-md">Apply</button>
                             </div>
 
                             <!-- Tab 1 Content: Purchase History -->
