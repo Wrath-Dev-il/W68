@@ -10,6 +10,13 @@
             .replace(/'/g, '&#039;');
     }
 
+    function normalizeEntityName(value) {
+        return String(value == null ? '' : value)
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toUpperCase();
+    }
+
     function formatMoney(amount) {
         var num = Number(amount || 0);
         if (!Number.isFinite(num)) {
@@ -235,6 +242,10 @@
 
             var menu = doc.createElement('div');
             menu.className = 'pir-dropdown-menu';
+            menu.addEventListener('mousedown', function (ev) {
+                // Keep input focus intact until item click handlers run.
+                ev.preventDefault();
+            });
 
             box.appendChild(input);
             box.appendChild(clearBtn);
@@ -244,6 +255,7 @@
             activeMenus.push(menu);
 
             var selected = { id: 0, name: '' };
+            var highlightedIndex = -1;
 
             function syncClearVisibility() {
                 if (input.value.trim() !== '' || selected.id > 0 || selected.name !== '') {
@@ -253,9 +265,31 @@
                 }
             }
 
+            function getNavigableButtons() {
+                return Array.prototype.slice.call(menu.querySelectorAll('.pir-dropdown-item'));
+            }
+
+            function setHighlight(nextIdx) {
+                var btns = getNavigableButtons();
+                if (btns.length === 0) {
+                    highlightedIndex = -1;
+                    return;
+                }
+                if (nextIdx < 0) nextIdx = 0;
+                if (nextIdx >= btns.length) nextIdx = btns.length - 1;
+                highlightedIndex = nextIdx;
+                btns.forEach(function (btn, idx) {
+                    btn.classList.toggle('is-selected', idx === highlightedIndex);
+                });
+                if (btns[highlightedIndex] && typeof btns[highlightedIndex].scrollIntoView === 'function') {
+                    btns[highlightedIndex].scrollIntoView({ block: 'nearest' });
+                }
+            }
+
             function renderMenuItems(items, term) {
                 menu.innerHTML = '';
-                var q = String(term || '').trim().toLowerCase();
+                highlightedIndex = -1;
+                var qNorm = normalizeEntityName(term);
 
                 var allBtn = doc.createElement('button');
                 allBtn.type = 'button';
@@ -267,13 +301,13 @@
                     syncClearVisibility();
                     menu.classList.remove('is-open');
                 });
-                if (!q) {
+                if (!qNorm) {
                     menu.appendChild(allBtn);
                 }
 
-                var filtered = q
+                var filtered = qNorm
                     ? items.filter(function (it) {
-                        return String(it.name || '').toLowerCase().indexOf(q) !== -1;
+                        return normalizeEntityName(it.name).indexOf(qNorm) !== -1;
                     })
                     : items;
 
@@ -292,7 +326,7 @@
                     itemBtn.className = 'pir-dropdown-item';
                     if (
                         (selected.id > 0 && it.id === selected.id) ||
-                        (selected.id === 0 && selected.name !== '' && selected.name === it.name)
+                        (selected.id === 0 && selected.name !== '' && normalizeEntityName(selected.name) === normalizeEntityName(it.name))
                     ) {
                         itemBtn.classList.add('is-selected');
                     }
@@ -305,6 +339,13 @@
                     });
                     menu.appendChild(itemBtn);
                 });
+
+                if (filtered.length > visible.length) {
+                    var moreNote = doc.createElement('div');
+                    moreNote.className = 'pir-dropdown-empty';
+                    moreNote.textContent = 'Showing first ' + visible.length + ' of ' + filtered.length + ' — type to filter further.';
+                    menu.appendChild(moreNote);
+                }
             }
 
             async function openMenu() {
@@ -338,6 +379,39 @@
             input.addEventListener('keydown', function (ev) {
                 if (ev.key === 'Escape') {
                     menu.classList.remove('is-open');
+                    return;
+                }
+                if (ev.key === 'ArrowDown') {
+                    ev.preventDefault();
+                    if (!menu.classList.contains('is-open')) {
+                        openMenu().then(function () {
+                            setHighlight(0);
+                        });
+                    } else {
+                        setHighlight(highlightedIndex + 1);
+                    }
+                    return;
+                }
+                if (ev.key === 'ArrowUp') {
+                    if (menu.classList.contains('is-open')) {
+                        ev.preventDefault();
+                        setHighlight(highlightedIndex - 1);
+                    }
+                    return;
+                }
+                if (ev.key === 'Enter') {
+                    if (menu.classList.contains('is-open')) {
+                        var btns = getNavigableButtons().filter(function (b) {
+                            return !b.classList.contains('is-all');
+                        });
+                        var targetBtn = (highlightedIndex >= 0 && getNavigableButtons()[highlightedIndex])
+                            ? getNavigableButtons()[highlightedIndex]
+                            : (btns.length === 1 ? btns[0] : null);
+                        if (targetBtn) {
+                            ev.preventDefault();
+                            targetBtn.click();
+                        }
+                    }
                 }
             });
 
@@ -358,6 +432,9 @@
 
             return {
                 element: box,
+                focusInput: function () {
+                    input.focus();
+                },
                 getSelection: function () {
                     var typed = input.value.trim();
                     if (selected.id > 0) {
@@ -375,10 +452,19 @@
                     var current = this.getSelection();
                     var list = opts.getCachedItems();
                     if (current.id === 0 && current.name !== '' && Array.isArray(list)) {
-                        var upper = current.name.toUpperCase();
-                        for (var i = 0; i < list.length; i++) {
-                            if (String(list[i].name || '').toUpperCase() === upper) {
-                                return { id: Number(list[i].id || 0), name: String(list[i].name || '') };
+                        var norm = normalizeEntityName(current.name);
+                        var partialMatches = list.filter(function (it) {
+                            return normalizeEntityName(it.name).indexOf(norm) !== -1;
+                        });
+                        if (partialMatches.length === 1) {
+                            return { id: Number(partialMatches[0].id || 0), name: String(partialMatches[0].name || '') };
+                        }
+                        if (partialMatches.length > 1) {
+                            var allSameExactName = partialMatches.every(function (it) {
+                                return normalizeEntityName(it.name) === norm;
+                            });
+                            if (allSameExactName) {
+                                return { id: Number(partialMatches[0].id || 0), name: String(partialMatches[0].name || '') };
                             }
                         }
                     }
@@ -539,12 +625,40 @@
             });
         }
 
-        function addCustomerRow() {
-            if (!customerListEl) return;
+        function addEntityRow(listEl, rowList, pickerOpts, options) {
+            if (!listEl) return;
             var rowWrap = doc.createElement('div');
             rowWrap.className = 'pir-multi-row';
 
-            var picker = createSearchableControl({
+            var picker = createSearchableControl(pickerOpts);
+
+            var removeBtn = doc.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.className = 'pir-btn-remove';
+            removeBtn.textContent = 'Remove';
+
+            var entry = { rowWrap: rowWrap, picker: picker, removeBtn: removeBtn };
+            removeBtn.addEventListener('click', function () {
+                if (rowList.length <= 1) return;
+                picker.destroy();
+                rowWrap.remove();
+                var idx = rowList.indexOf(entry);
+                if (idx !== -1) rowList.splice(idx, 1);
+                updateRemoveButtons(rowList);
+            });
+
+            rowWrap.appendChild(picker.element);
+            rowWrap.appendChild(removeBtn);
+            listEl.appendChild(rowWrap);
+            rowList.push(entry);
+            updateRemoveButtons(rowList);
+            if (options && options.autoFocus) {
+                picker.focusInput();
+            }
+        }
+
+        function addCustomerRow(options) {
+            addEntityRow(customerListEl, customerRows, {
                 placeholder: 'Search Customer (All Customers if blank)...',
                 allLabel: 'Select All Customers',
                 fetchItems: function () {
@@ -555,36 +669,11 @@
                 getCachedItems: function () {
                     return caches.customers;
                 }
-            });
-
-            var removeBtn = doc.createElement('button');
-            removeBtn.type = 'button';
-            removeBtn.className = 'pir-btn-remove';
-            removeBtn.textContent = 'Remove';
-
-            var entry = { rowWrap: rowWrap, picker: picker, removeBtn: removeBtn };
-            removeBtn.addEventListener('click', function () {
-                if (customerRows.length <= 1) return;
-                picker.destroy();
-                rowWrap.remove();
-                var idx = customerRows.indexOf(entry);
-                if (idx !== -1) customerRows.splice(idx, 1);
-                updateRemoveButtons(customerRows);
-            });
-
-            rowWrap.appendChild(picker.element);
-            rowWrap.appendChild(removeBtn);
-            customerListEl.appendChild(rowWrap);
-            customerRows.push(entry);
-            updateRemoveButtons(customerRows);
+            }, options);
         }
 
-        function addSupplierRow() {
-            if (!supplierListEl) return;
-            var rowWrap = doc.createElement('div');
-            rowWrap.className = 'pir-multi-row';
-
-            var picker = createSearchableControl({
+        function addSupplierRow(options) {
+            addEntityRow(supplierListEl, supplierRows, {
                 placeholder: 'Search Supplier (All Suppliers if blank)...',
                 allLabel: 'Select All Suppliers',
                 fetchItems: function () {
@@ -595,28 +684,7 @@
                 getCachedItems: function () {
                     return caches.suppliers;
                 }
-            });
-
-            var removeBtn = doc.createElement('button');
-            removeBtn.type = 'button';
-            removeBtn.className = 'pir-btn-remove';
-            removeBtn.textContent = 'Remove';
-
-            var entry = { rowWrap: rowWrap, picker: picker, removeBtn: removeBtn };
-            removeBtn.addEventListener('click', function () {
-                if (supplierRows.length <= 1) return;
-                picker.destroy();
-                rowWrap.remove();
-                var idx = supplierRows.indexOf(entry);
-                if (idx !== -1) supplierRows.splice(idx, 1);
-                updateRemoveButtons(supplierRows);
-            });
-
-            rowWrap.appendChild(picker.element);
-            rowWrap.appendChild(removeBtn);
-            supplierListEl.appendChild(rowWrap);
-            supplierRows.push(entry);
-            updateRemoveButtons(supplierRows);
+            }, options);
         }
 
         function getReportType() {
@@ -646,7 +714,24 @@
             if (wrapAsOf) wrapAsOf.classList.toggle('pir-hidden', dateType !== 'as-of');
         }
 
-        function collectPayload() {
+        async function ensureCacheForTypedRows(rows, cacheKey, url, mapFn) {
+            if (Array.isArray(caches[cacheKey])) {
+                return;
+            }
+            var hasUnresolvedTyped = rows.some(function (entry) {
+                var sel = entry.picker.getSelection();
+                return sel.id === 0 && sel.name !== '';
+            });
+            if (hasUnresolvedTyped) {
+                try {
+                    await loadOptions(cacheKey, url, mapFn);
+                } catch (_) {
+                    // Fall back to server-side name matching if lookup fetch fails.
+                }
+            }
+        }
+
+        async function collectPayload() {
             var reportType = getReportType();
             var dateType = dateTypeSelect ? dateTypeSelect.value : 'annual';
             var payload = {
@@ -683,6 +768,9 @@
             }
 
             if (reportType === 'sales_order') {
+                await ensureCacheForTypedRows(customerRows, 'customers', routes.customers, function (res) {
+                    return Array.isArray(res.customers) ? res.customers : [];
+                });
                 var custIds = [];
                 var custNames = [];
                 customerRows.forEach(function (entry) {
@@ -698,6 +786,9 @@
                 payload.customer_names = custNames;
                 payload.salesman = salesmanCtrl.getValue();
             } else {
+                await ensureCacheForTypedRows(supplierRows, 'suppliers', routes.suppliers, function (res) {
+                    return Array.isArray(res.suppliers) ? res.suppliers : [];
+                });
                 var supIds = [];
                 var supNames = [];
                 supplierRows.forEach(function (entry) {
@@ -751,7 +842,7 @@
             setStatus('', '');
             var payload;
             try {
-                payload = collectPayload();
+                payload = await collectPayload();
             } catch (valErr) {
                 setStatus('error', valErr.message);
                 return;
@@ -801,7 +892,7 @@
             setStatus('', '');
             var payload;
             try {
-                payload = collectPayload();
+                payload = await collectPayload();
             } catch (valErr) {
                 setStatus('error', valErr.message);
                 return;
@@ -862,11 +953,15 @@
         }
 
         if (addCustomerBtn) {
-            addCustomerBtn.addEventListener('click', addCustomerRow);
+            addCustomerBtn.addEventListener('click', function () {
+                addCustomerRow({ autoFocus: true });
+            });
         }
 
         if (addSupplierBtn) {
-            addSupplierBtn.addEventListener('click', addSupplierRow);
+            addSupplierBtn.addEventListener('click', function () {
+                addSupplierRow({ autoFocus: true });
+            });
         }
 
         if (previewBtn) {

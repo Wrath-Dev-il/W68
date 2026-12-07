@@ -271,34 +271,52 @@ class PaidInvoiceReportController extends Controller
         string $salesman
     ): array {
         $canonicalCustomers = $this->loadCustomerMasterMap();
+        $canonicalCustomerNameToIds = self::buildCanonicalNameIndex($canonicalCustomers);
 
         $normalizedCustomerIds = [];
         foreach ($customerIds as $cid) {
-            $cid = (int) $cid;
-            if ($cid > 0) {
-                $normalizedCustomerIds[self::normalizeCustomerGroupId($cid)] = true;
-            }
+            self::addSelectedIdWithSameNameSiblings(
+                $normalizedCustomerIds,
+                (int) $cid,
+                $canonicalCustomers,
+                $canonicalCustomerNameToIds,
+                true
+            );
         }
 
-        $sqlCustomerIds = array_keys($normalizedCustomerIds);
-        if (in_array(1029, $sqlCustomerIds, true) && !in_array(1433, $sqlCustomerIds, true)) {
-            $sqlCustomerIds[] = 1433;
-        }
-
-        $selectedNameLookup = [];
-        foreach ($customerNames as $cname) {
-            $key = mb_strtoupper(trim($cname));
-            if ($key !== '' && $key !== 'SELECT ALL' && $key !== 'ALL') {
-                $selectedNameLookup[$key] = true;
-            }
-        }
+        $exactNameLookup = [];
+        $namesCoveredBySelectedIds = [];
         foreach ($normalizedCustomerIds as $normId => $_) {
             if (isset($canonicalCustomers[$normId])) {
-                $selectedNameLookup[mb_strtoupper($canonicalCustomers[$normId])] = true;
+                $normName = self::normalizeEntityNameKey($canonicalCustomers[$normId]);
+                if ($normName !== '') {
+                    $exactNameLookup[$normName] = true;
+                    $namesCoveredBySelectedIds[$normName] = true;
+                }
             }
         }
 
-        $hasCustomerFilter = $normalizedCustomerIds !== [] || $selectedNameLookup !== [];
+        $partialNameTerms = [];
+        foreach ($customerNames as $cname) {
+            $key = self::normalizeEntityNameKey($cname);
+            if ($key === '' || $key === 'SELECT ALL' || $key === 'ALL') {
+                continue;
+            }
+            $exactNameLookup[$key] = true;
+            if (isset($namesCoveredBySelectedIds[$key])) {
+                continue;
+            }
+            if (isset($canonicalCustomerNameToIds[$key])) {
+                foreach ($canonicalCustomerNameToIds[$key] as $matchedId) {
+                    $normalizedCustomerIds[$matchedId] = true;
+                }
+            }
+            // Also check substring matches when the name was typed without an explicit ID
+            // (e.g., typing "LAZADA" matches "LAZADA ONLINE BUYERS" as well as "LAZADA").
+            $partialNameTerms[$key] = $key;
+        }
+
+        $hasCustomerFilter = $normalizedCustomerIds !== [] || $exactNameLookup !== [] || $partialNameTerms !== [];
 
         $salesmanClean = trim($salesman);
         $hasSalesmanFilter = $salesmanClean !== ''
@@ -313,25 +331,79 @@ class PaidInvoiceReportController extends Controller
             return str_contains(mb_strtolower($docSalesman), $salesmanLower);
         };
 
+        $resolveCustomerIdentity = static function (int $docCustomerId, string $docCustomerName) use (
+            $canonicalCustomers,
+            $canonicalCustomerNameToIds
+        ): array {
+            $normCid = self::normalizeCustomerGroupId($docCustomerId);
+            $rawTrimmed = trim($docCustomerName);
+
+            if ($normCid > 0 && isset($canonicalCustomers[$normCid])) {
+                return [
+                    'customer_id' => $normCid,
+                    'customer_name' => $canonicalCustomers[$normCid],
+                    'group_key' => 'id:' . $normCid,
+                ];
+            }
+
+            $rawNormKey = self::normalizeEntityNameKey($rawTrimmed);
+            if ($rawNormKey !== '' && $rawNormKey !== 'UNKNOWN' && isset($canonicalCustomerNameToIds[$rawNormKey])) {
+                $resolvedId = (int) $canonicalCustomerNameToIds[$rawNormKey][0];
+                return [
+                    'customer_id' => $resolvedId,
+                    'customer_name' => $canonicalCustomers[$resolvedId] ?? $rawTrimmed,
+                    'group_key' => 'id:' . $resolvedId,
+                ];
+            }
+
+            $displayCustomer = $rawTrimmed !== ''
+                ? $rawTrimmed
+                : ($normCid > 0 && $normCid !== 1 ? ('Customer #' . $normCid) : 'Unknown Customer');
+
+            return [
+                'customer_id' => ($normCid > 1) ? $normCid : 0,
+                'customer_name' => $displayCustomer,
+                'group_key' => 'name:' . self::normalizeEntityNameKey($displayCustomer),
+            ];
+        };
+
         $matchesCustomer = static function (int $docCustomerId, string $docCustomerName) use (
             $hasCustomerFilter,
             $normalizedCustomerIds,
-            $selectedNameLookup,
-            $canonicalCustomers
+            $exactNameLookup,
+            $partialNameTerms,
+            $resolveCustomerIdentity
         ): bool {
             if (!$hasCustomerFilter) {
                 return true;
             }
-            $normCid = self::normalizeCustomerGroupId($docCustomerId);
-            if ($normCid > 0 && isset($normalizedCustomerIds[$normCid])) {
+
+            $resolved = $resolveCustomerIdentity($docCustomerId, $docCustomerName);
+            $resolvedCid = (int) $resolved['customer_id'];
+            if ($resolvedCid > 0 && isset($normalizedCustomerIds[$resolvedCid])) {
                 return true;
             }
-            $nameKey = mb_strtoupper(trim($canonicalCustomers[$normCid] ?? $docCustomerName));
-            if ($nameKey !== '' && isset($selectedNameLookup[$nameKey])) {
+
+            $resolvedNameKey = self::normalizeEntityNameKey((string) $resolved['customer_name']);
+            if ($resolvedNameKey !== '' && isset($exactNameLookup[$resolvedNameKey])) {
                 return true;
             }
-            $rawNameKey = mb_strtoupper(trim($docCustomerName));
-            return $rawNameKey !== '' && isset($selectedNameLookup[$rawNameKey]);
+
+            $rawNameKey = self::normalizeEntityNameKey($docCustomerName);
+            if ($rawNameKey !== '' && isset($exactNameLookup[$rawNameKey])) {
+                return true;
+            }
+
+            foreach ($partialNameTerms as $term) {
+                if (
+                    ($resolvedNameKey !== '' && str_contains($resolvedNameKey, $term))
+                    || ($rawNameKey !== '' && str_contains($rawNameKey, $term))
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
         };
 
         $returnIndex = null;
@@ -350,21 +422,14 @@ class PaidInvoiceReportController extends Controller
             string $resolvedSalesman,
             float $amount,
             int $sortId
-        ) use (&$grouped, $canonicalCustomers): void {
-            $normCustomerId = self::normalizeCustomerGroupId($customerId);
-            $displayCustomer = trim((string) ($canonicalCustomers[$normCustomerId] ?? $customerName));
-            if ($displayCustomer === '') {
-                $displayCustomer = $normCustomerId > 0 ? ('Customer #' . $normCustomerId) : 'Unknown Customer';
-            }
-
-            $groupKey = $normCustomerId > 0
-                ? ('id:' . $normCustomerId)
-                : ('name:' . mb_strtoupper($displayCustomer));
+        ) use (&$grouped, $resolveCustomerIdentity): void {
+            $resolved = $resolveCustomerIdentity($customerId, $customerName);
+            $groupKey = $resolved['group_key'];
 
             if (!isset($grouped[$groupKey])) {
                 $grouped[$groupKey] = [
-                    'customer_id' => $normCustomerId,
-                    'customer_name' => $displayCustomer,
+                    'customer_id' => (int) $resolved['customer_id'],
+                    'customer_name' => (string) $resolved['customer_name'],
                     'rows' => [],
                 ];
             }
@@ -524,10 +589,18 @@ class PaidInvoiceReportController extends Controller
                     $hasOnlineCustomerInFilter = true;
                     break;
                 }
-                $onlineNameKey = mb_strtoupper($canonicalCustomers[$normOnlineCid] ?? '');
-                if ($onlineNameKey !== '' && isset($selectedNameLookup[$onlineNameKey])) {
+                $onlineNameKey = self::normalizeEntityNameKey((string) ($canonicalCustomers[$normOnlineCid] ?? ''));
+                if ($onlineNameKey !== '' && isset($exactNameLookup[$onlineNameKey])) {
                     $hasOnlineCustomerInFilter = true;
                     break;
+                }
+                if ($onlineNameKey !== '') {
+                    foreach ($partialNameTerms as $term) {
+                        if (str_contains($onlineNameKey, $term)) {
+                            $hasOnlineCustomerInFilter = true;
+                            break 2;
+                        }
+                    }
                 }
             }
         }
@@ -704,38 +777,113 @@ class PaidInvoiceReportController extends Controller
         array $supplierNames
     ): array {
         $canonicalSuppliers = $this->loadSupplierMasterMap();
+        $canonicalSupplierNameToIds = self::buildCanonicalNameIndex($canonicalSuppliers);
 
         $selectedIds = [];
         foreach ($supplierIds as $sid) {
-            $sid = (int) $sid;
-            if ($sid > 0) {
-                $selectedIds[$sid] = true;
-            }
+            self::addSelectedIdWithSameNameSiblings(
+                $selectedIds,
+                (int) $sid,
+                $canonicalSuppliers,
+                $canonicalSupplierNameToIds,
+                false
+            );
         }
 
-        $selectedNameLookup = [];
-        foreach ($supplierNames as $sname) {
-            $key = mb_strtoupper(trim($sname));
-            if ($key !== '' && $key !== 'SELECT ALL' && $key !== 'ALL') {
-                $selectedNameLookup[$key] = true;
-            }
-        }
-
-        // Resolve name-only selections to IDs as well for fast SQL pushdown
-        if ($selectedNameLookup !== []) {
-            foreach ($canonicalSuppliers as $sid => $sname) {
-                if (isset($selectedNameLookup[mb_strtoupper($sname)])) {
-                    $selectedIds[(int) $sid] = true;
+        $namesCoveredBySelectedIds = [];
+        foreach ($selectedIds as $sid => $_) {
+            if (isset($canonicalSuppliers[$sid])) {
+                $normName = self::normalizeEntityNameKey($canonicalSuppliers[$sid]);
+                if ($normName !== '') {
+                    $namesCoveredBySelectedIds[$normName] = true;
                 }
             }
         }
 
-        $hasSupplierFilter = $selectedIds !== [] || $selectedNameLookup !== [];
+        $partialNameTerms = [];
+        foreach ($supplierNames as $sname) {
+            $key = self::normalizeEntityNameKey($sname);
+            if ($key === '' || $key === 'SELECT ALL' || $key === 'ALL') {
+                continue;
+            }
+            if (isset($namesCoveredBySelectedIds[$key])) {
+                continue;
+            }
+            if (isset($canonicalSupplierNameToIds[$key])) {
+                foreach ($canonicalSupplierNameToIds[$key] as $matchedId) {
+                    $selectedIds[$matchedId] = true;
+                }
+            }
+            $partialNameTerms[$key] = $key;
+        }
+
+        // Resolve partial typed supplier names to matching canonical supplier IDs
+        if ($partialNameTerms !== []) {
+            foreach ($canonicalSuppliers as $sid => $sname) {
+                $normSname = self::normalizeEntityNameKey($sname);
+                if ($normSname === '') {
+                    continue;
+                }
+                foreach ($partialNameTerms as $term) {
+                    if (str_contains($normSname, $term)) {
+                        $selectedIds[(int) $sid] = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        $hasSupplierFilter = $selectedIds !== [] || $partialNameTerms !== [];
         if ($hasSupplierFilter && $selectedIds === []) {
             return [];
         }
 
-        $settlementsByPo = $this->loadPostedPoVoucherSettlements(array_keys($selectedIds), $canonicalSuppliers);
+        $grouped = [];
+
+        if ($hasSupplierFilter) {
+            $candidateOrders = DB::connection('purchase')->table('purchase_orders as po')
+                ->whereIn('po.supplier_id', array_keys($selectedIds))
+                ->whereRaw("UPPER(TRIM(COALESCE(po.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
+                ->get([
+                    'po.id',
+                    'po.po_number',
+                    'po.supplier_invoice_number',
+                    'po.supplier_id',
+                    'po.date',
+                    'po.total_amount',
+                    'po.actual_total_amount',
+                    'po.created_at',
+                ])
+                ->filter(function ($order) use ($dateBounds): bool {
+                    $rawDate = self::normalizeDateString($order->date ?? null)
+                        ?? self::normalizeDateString($order->created_at ?? null);
+                    return self::matchesDocumentDate($rawDate, $dateBounds);
+                })
+                ->values();
+
+            if ($candidateOrders->isEmpty()) {
+                return [];
+            }
+
+            foreach ($candidateOrders->chunk(self::DOCUMENT_CHUNK_SIZE) as $orderBatch) {
+                $batchPoIds = $orderBatch->pluck('id')->map(fn ($id) => (int) $id)->all();
+                $settlementsByPo = $this->loadPostedPoVoucherSettlements($batchPoIds);
+                if ($settlementsByPo === []) {
+                    continue;
+                }
+                $this->appendPaidPurchaseOrdersToGroups(
+                    $orderBatch,
+                    $dateBounds,
+                    $canonicalSuppliers,
+                    $settlementsByPo,
+                    $grouped
+                );
+            }
+
+            return self::finalizePurchaseGroups($grouped);
+        }
+
+        $settlementsByPo = $this->loadPostedPoVoucherSettlements();
         if ($settlementsByPo === []) {
             return [];
         }
@@ -743,97 +891,115 @@ class PaidInvoiceReportController extends Controller
         $poIds = array_keys($settlementsByPo);
         sort($poIds, SORT_NUMERIC);
 
-        $grouped = [];
-
         foreach (array_chunk($poIds, self::DOCUMENT_CHUNK_SIZE) as $idBatch) {
-            $poQuery = DB::connection('purchase')->table('purchase_orders as po')
+            $orders = DB::connection('purchase')->table('purchase_orders as po')
                 ->whereIn('po.id', $idBatch)
                 ->where('po.supplier_id', '>', 0)
-                ->whereRaw("UPPER(TRIM(COALESCE(po.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')");
-
-            if ($hasSupplierFilter && $selectedIds !== []) {
-                $poQuery->whereIn('po.supplier_id', array_keys($selectedIds));
-            }
-
-            $orders = $poQuery->get([
-                'po.id',
-                'po.po_number',
-                'po.supplier_invoice_number',
-                'po.supplier_id',
-                'po.date',
-                'po.total_amount',
-                'po.actual_total_amount',
-                'po.created_at',
-            ]);
+                ->whereRaw("UPPER(TRIM(COALESCE(po.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
+                ->get([
+                    'po.id',
+                    'po.po_number',
+                    'po.supplier_invoice_number',
+                    'po.supplier_id',
+                    'po.date',
+                    'po.total_amount',
+                    'po.actual_total_amount',
+                    'po.created_at',
+                ]);
 
             if ($orders->isEmpty()) {
                 continue;
             }
 
-            $batchPoIds = $orders->pluck('id')->map(fn ($id) => (int) $id)->all();
-            $suddenReturns = $this->loadPoSuddenReturns($batchPoIds);
-            $purchaseReturns = $this->loadPoPurchaseReturns($batchPoIds);
-            $itemTotals = null;
-
-            foreach ($orders as $order) {
-                $poId = (int) $order->id;
-                $supplierId = (int) $order->supplier_id;
-                $supplierName = trim((string) ($canonicalSuppliers[$supplierId] ?? ('Supplier #' . $supplierId)));
-
-                $rawDate = self::normalizeDateString($order->date ?? null)
-                    ?? self::normalizeDateString($order->created_at ?? null);
-                if (!self::matchesDocumentDate($rawDate, $dateBounds)) {
-                    continue;
-                }
-
-                $amount = (float) ($order->actual_total_amount ?: $order->total_amount ?: 0);
-                if ($amount <= 0) {
-                    if ($itemTotals === null) {
-                        $itemTotals = $this->loadPoItemTotals($batchPoIds);
-                    }
-                    $amount = (float) ($itemTotals[$poId] ?? 0);
-                }
-                if ($amount <= 0) {
-                    continue;
-                }
-
-                $paidEff = (float) ($settlementsByPo[$poId] ?? 0);
-                if ($paidEff <= 0.005) {
-                    continue;
-                }
-
-                $srAmt = (float) ($suddenReturns[$poId] ?? 0);
-                $prAmt = (float) ($purchaseReturns[$poId] ?? 0);
-                $dueAmount = max($amount - $paidEff - $srAmt - $prAmt, 0.0);
-
-                if ($dueAmount > 0.005) {
-                    continue;
-                }
-
-                $invoiceNo = trim((string) ($order->supplier_invoice_number ?: ''));
-                if ($invoiceNo === '') {
-                    $invoiceNo = trim((string) ($order->po_number ?: '---'));
-                }
-
-                if (!isset($grouped[$supplierId])) {
-                    $grouped[$supplierId] = [
-                        'supplier_id' => $supplierId,
-                        'supplier_name' => $supplierName,
-                        'rows' => [],
-                    ];
-                }
-
-                $grouped[$supplierId]['rows'][] = [
-                    'raw_date' => $rawDate ?? '',
-                    'date' => self::formatDisplayDate($rawDate),
-                    'invoice' => $invoiceNo !== '' ? $invoiceNo : '---',
-                    'amount' => round($amount, 2),
-                    '_sort_id' => $poId,
-                ];
-            }
+            $this->appendPaidPurchaseOrdersToGroups(
+                $orders,
+                $dateBounds,
+                $canonicalSuppliers,
+                $settlementsByPo,
+                $grouped
+            );
         }
 
         return self::finalizePurchaseGroups($grouped);
+    }
+
+    /**
+     * @param \Illuminate\Support\Collection<int,object> $orders
+     * @param array{start:?string,end:?string} $dateBounds
+     * @param array<int,string> $canonicalSuppliers
+     * @param array<int,float> $settlementsByPo
+     * @param array<int,array{supplier_id:int,supplier_name:string,rows:array<int,array<string,mixed>>}> $grouped
+     */
+    private function appendPaidPurchaseOrdersToGroups(
+        $orders,
+        array $dateBounds,
+        array $canonicalSuppliers,
+        array $settlementsByPo,
+        array &$grouped
+    ): void {
+        $batchPoIds = $orders->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $suddenReturns = $this->loadPoSuddenReturns($batchPoIds);
+        $purchaseReturns = $this->loadPoPurchaseReturns($batchPoIds);
+        $itemTotals = null;
+
+        foreach ($orders as $order) {
+            $poId = (int) $order->id;
+            $supplierId = (int) $order->supplier_id;
+            $supplierName = trim((string) ($canonicalSuppliers[$supplierId] ?? ('Supplier #' . $supplierId)));
+
+            $rawDate = self::normalizeDateString($order->date ?? null)
+                ?? self::normalizeDateString($order->created_at ?? null);
+            if (!self::matchesDocumentDate($rawDate, $dateBounds)) {
+                continue;
+            }
+
+            $actualAmount = (float) ($order->actual_total_amount ?? 0);
+            $totalAmount = (float) ($order->total_amount ?? 0);
+            $amount = $actualAmount > 0 ? $actualAmount : $totalAmount;
+            if ($amount <= 0) {
+                if ($itemTotals === null) {
+                    $itemTotals = $this->loadPoItemTotals($batchPoIds);
+                }
+                $amount = (float) ($itemTotals[$poId] ?? 0);
+            }
+            if ($amount <= 0) {
+                continue;
+            }
+
+            $paidEff = (float) ($settlementsByPo[$poId] ?? 0);
+            if ($paidEff <= 0.005) {
+                continue;
+            }
+
+            $srAmt = (float) ($suddenReturns[$poId] ?? 0);
+            $prAmt = (float) ($purchaseReturns[$poId] ?? 0);
+            $dueAmount = max($amount - $paidEff - $srAmt - $prAmt, 0.0);
+
+            if ($dueAmount > 0.005) {
+                continue;
+            }
+
+            $invoiceNo = trim((string) ($order->supplier_invoice_number ?: ''));
+            if ($invoiceNo === '') {
+                $invoiceNo = trim((string) ($order->po_number ?: '---'));
+            }
+
+            if (!isset($grouped[$supplierId])) {
+                $grouped[$supplierId] = [
+                    'supplier_id' => $supplierId,
+                    'supplier_name' => $supplierName,
+                    'rows' => [],
+                ];
+            }
+
+            $grouped[$supplierId]['rows'][] = [
+                'raw_date' => $rawDate ?? '',
+                'date' => self::formatDisplayDate($rawDate),
+                'invoice' => $invoiceNo !== '' ? $invoiceNo : '---',
+                'amount' => round($amount, 2),
+                '_sort_id' => $poId,
+            ];
+        }
     }
 
     /**
@@ -1258,21 +1424,25 @@ class PaidInvoiceReportController extends Controller
     }
 
     /**
-     * @param int[] $selectedSupplierIds
-     * @param array<int,string> $canonicalSuppliers
+     * @param int[]|null $poIds
      * @return array<int,float>
      */
-    private function loadPostedPoVoucherSettlements(array $selectedSupplierIds, array $canonicalSuppliers): array
+    private function loadPostedPoVoucherSettlements(?array $poIds = null): array
     {
+        if ($poIds === []) {
+            return [];
+        }
+
         $query = DB::connection('accounting')
             ->table('payable_cheque_voucher_invoices as pcvi')
             ->join('payable_cheque_vouchers as pcv', 'pcv.id', '=', 'pcvi.payable_cheque_voucher_id')
             ->where('pcv.is_draft', false)
-            ->whereRaw("UPPER(TRIM(COALESCE(pcv.status, 'Posted'))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
-            ->whereNotNull('pcvi.purchase_order_id');
+            ->whereRaw("UPPER(TRIM(COALESCE(pcv.status, 'Posted'))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')");
 
-        if ($selectedSupplierIds !== []) {
-            $query->whereIn('pcv.supplier_id', $selectedSupplierIds);
+        if ($poIds !== null) {
+            $query->whereIn('pcvi.purchase_order_id', $poIds);
+        } else {
+            $query->whereNotNull('pcvi.purchase_order_id');
         }
 
         $rows = $query->select(
@@ -1599,6 +1769,67 @@ class PaidInvoiceReportController extends Controller
         }
 
         return $total;
+    }
+
+    /**
+     * @param array<int,bool> $selectedMap
+     * @param array<int,string> $canonicalMap
+     * @param array<string,int[]> $nameIndex
+     */
+    private static function addSelectedIdWithSameNameSiblings(
+        array &$selectedMap,
+        int $id,
+        array $canonicalMap,
+        array $nameIndex,
+        bool $normalizeShopee
+    ): void {
+        if ($id <= 0) {
+            return;
+        }
+        $normId = $normalizeShopee ? self::normalizeCustomerGroupId($id) : $id;
+        $selectedMap[$normId] = true;
+
+        if (!isset($canonicalMap[$normId])) {
+            return;
+        }
+        $normName = self::normalizeEntityNameKey($canonicalMap[$normId]);
+        if ($normName === '' || $normName === 'UNKNOWN') {
+            return;
+        }
+        foreach ($nameIndex[$normName] ?? [] as $dupId) {
+            $selectedMap[$dupId] = true;
+        }
+    }
+
+    public static function normalizeEntityNameKey(string $name): string
+    {
+        $collapsed = preg_replace('/\s+/', ' ', trim($name)) ?? trim($name);
+        return mb_strtoupper($collapsed);
+    }
+
+    /**
+     * @param array<int,string> $canonicalMap
+     * @return array<string,int[]>
+     */
+    private static function buildCanonicalNameIndex(array $canonicalMap): array
+    {
+        $nameToIds = [];
+        foreach ($canonicalMap as $id => $name) {
+            $id = (int) $id;
+            $key = self::normalizeEntityNameKey((string) $name);
+            if ($id <= 0 || $key === '') {
+                continue;
+            }
+            $nameToIds[$key][] = $id;
+        }
+
+        foreach ($nameToIds as &$ids) {
+            sort($ids, SORT_NUMERIC);
+            $ids = array_values(array_unique($ids));
+        }
+        unset($ids);
+
+        return $nameToIds;
     }
 
     public static function normalizeCustomerGroupId(int $customerId): int
