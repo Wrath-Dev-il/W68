@@ -49,6 +49,51 @@ window.addInvoiceInput = addInvoiceInput;
 window.toggleAllPOItems = toggleAllPOItems;
 // openEditHistoryModal and printHistoryPO are already assigned to window at their definition sites
 
+/**
+ * Resolve Purchase Order actual quantity while preserving literal 0
+ * instead of falling back to the original Purchase Note quantity.
+ */
+function resolveActualQuantityValue(...candidates) {
+    for (const candidate of candidates) {
+        if (candidate === null || candidate === undefined) continue;
+        const trimmed = String(candidate).trim();
+        if (trimmed === '') continue;
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) {
+            return parsed;
+        }
+    }
+    return 0;
+}
+
+/**
+ * Format a PO/invoice issued date string cleanly without local timezone day drift.
+ */
+function formatPurchaseOrderPrintDate(rawDate) {
+    const trimmed = String(rawDate ?? '').trim();
+    const formatOptions = { year: 'numeric', month: 'short', day: 'numeric' };
+    let targetDate = null;
+
+    if (trimmed) {
+        const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (ymdMatch) {
+            targetDate = new Date(
+                Number(ymdMatch[1]),
+                Number(ymdMatch[2]) - 1,
+                Number(ymdMatch[3])
+            );
+        } else {
+            targetDate = new Date(trimmed);
+        }
+    }
+
+    if (!targetDate || Number.isNaN(targetDate.getTime())) {
+        targetDate = new Date();
+    }
+
+    return targetDate.toLocaleDateString('en-US', formatOptions);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     // Initialize Lucide icons
     if (window.lucide) {
@@ -612,8 +657,8 @@ function openHistoryViewModal(data) {
                 const discountPercent = parseFloat(item.discount_percent || 0);
                 const discountAmount = parseFloat(item.discount_amount || 0);
                 
-                // Use actual_quantity instead of quantity for history display
-                const actualQty = item.actual_quantity || item.quantity || 0;
+                // Use Purchase Order actual_quantity instead of Purchase Note quantity (keeping literal 0)
+                const actualQty = resolveActualQuantityValue(item.actual_quantity, item.quantity);
                 
                 // Add to sum
                 subtotalSum += subDisplay;
@@ -1026,8 +1071,8 @@ function populatePrintLayout() {
     }
     
     if (dateEl) {
-        const today = new Date();
-        dateEl.textContent = today.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+        const selectedDate = document.getElementById('proceed-transaction-date')?.value || state.date || state.transactionDate || '';
+        dateEl.textContent = formatPurchaseOrderPrintDate(selectedDate);
         console.log('Date:', dateEl.textContent);
     }
     
@@ -1055,7 +1100,9 @@ function populatePrintLayout() {
                 
                 // Use Actual QTY for the print layout
                 const actualQtyInput = row.querySelector('.item-actual-qty');
-                const qty = actualQtyInput ? parseFloat(actualQtyInput.value) || 0 : (item.actualQty || item.qty || item.quantity || 0);
+                const qty = actualQtyInput
+                    ? resolveActualQuantityValue(actualQtyInput.value)
+                    : resolveActualQuantityValue(item.actualQty, item.actual_quantity, item.qty, item.quantity);
                 
                 const unitPrice = parseFloat(item.unitCost || item.unit_price || 0);
                 
@@ -1106,7 +1153,9 @@ function populatePrintLayout() {
             
             // Read qty from DOM input (same source as row rendering) for consistency
             const actualQtyInput = row.querySelector('.item-actual-qty');
-            const qty = actualQtyInput ? parseFloat(actualQtyInput.value) || 0 : (item.actualQty || item.qty || item.quantity || 0);
+            const qty = actualQtyInput
+                ? resolveActualQuantityValue(actualQtyInput.value)
+                : resolveActualQuantityValue(item.actualQty, item.actual_quantity, item.qty, item.quantity);
             
             const unitPrice = parseFloat(item.unitCost || item.unit_price || 0);
             
@@ -1327,7 +1376,10 @@ function populateReviewData() {
             const code = row.cells[1]?.innerText || ''; // Item Code is now at index 1
             const partNo = row.cells[2]?.innerText || '---'; // Part No is now at index 2
             const desc = row.cells[3]?.innerText || ''; // Description is now at index 3
-            const qty = row.querySelector('.item-actual-qty')?.value || row.querySelector('.item-qty')?.value || '0';
+            const actualQtyInput = row.querySelector('.item-actual-qty');
+            const qty = actualQtyInput
+                ? resolveActualQuantityValue(actualQtyInput.value)
+                : resolveActualQuantityValue(row.querySelector('.item-qty')?.value);
             const subtotalPHP = row.querySelector('.item-actual-subtotal')?.innerText || row.querySelector('.item-subtotal')?.innerText || '0.00';
             const subtotalF = row.querySelector('.item-subtotal-f')?.innerText || '0.00';
             const symbol = row.querySelector('.foreign-symbol')?.innerText || '$';
@@ -2484,8 +2536,8 @@ window.printHistoryPO = async function(poId) {
         let totalDiscount = 0;
         
         items.forEach((item) => {
-            // Use actual_quantity for print
-            const qty = item.actual_quantity || item.quantity || 0;
+            // Print Purchase Order quantity (actual_quantity); preserve literal 0 instead of falling back to Purchase Note quantity
+            const qty = resolveActualQuantityValue(item.actual_quantity, item.quantity);
             const unitPrice = parseFloat(item.unit_price || 0);
             const discount = parseFloat(item.discount_percent || 0);
             const itemTotal = qty * unitPrice;
@@ -2515,8 +2567,8 @@ window.printHistoryPO = async function(poId) {
         const additionalDiscountAmount = totalAfterItemDiscount * (additionalDiscountPercent / 100);
         const finalTotal = totalAfterItemDiscount - additionalDiscountAmount;
         
-        const today = new Date();
-        const dateStr = today.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+        const issuedDate = result.note?.date || result.note?.transaction_date || '';
+        const dateStr = formatPurchaseOrderPrintDate(issuedDate);
 
         // Create print window with full charge receiving layout
         const printWindow = window.open('', '_blank', 'width=800,height=600');
@@ -3106,9 +3158,8 @@ function populateEditPrintLayout() {
     
     const dateEl = editStep3.querySelector('#cr-date');
     if (dateEl) {
-        const selectedDate = document.getElementById('edit-transaction-date')?.value || window.editState?.originalData?.date || '';
-        const dateValue = selectedDate ? new Date(`${selectedDate}T00:00:00`) : new Date();
-        dateEl.textContent = dateValue.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+        const selectedDate = document.getElementById('edit-transaction-date')?.value || window.editState?.originalData?.date || window.editState?.originalData?.transaction_date || '';
+        dateEl.textContent = formatPurchaseOrderPrintDate(selectedDate);
     }
     
     // Get current values from Step 2 table
@@ -3136,7 +3187,9 @@ function populateEditPrintLayout() {
         const unitCostInput = row.querySelector('.item-unit-cost');
         const discInput = row.querySelector('.item-disc');
         
-        const qty = parseFloat(actualQtyInput?.value || qtyInput?.value || 0);
+        const qty = actualQtyInput
+            ? resolveActualQuantityValue(actualQtyInput.value)
+            : resolveActualQuantityValue(qtyInput?.value);
         const unitPrice = parseFloat(unitCostInput?.value || 0);
         const discount = parseFloat(discInput?.value || 0);
         const itemIndex = Number.parseInt(row.dataset.itemIndex || '', 10);
@@ -3328,7 +3381,8 @@ window.confirmSaveEdit = async function() {
         let totalBeforeAddlDisc = 0;
         items.forEach(item => {
             const itemDisc = (item.discount_percent || 0) / 100;
-            totalBeforeAddlDisc += item.quantity * item.unit_price * (1 - itemDisc);
+            const effectiveQty = resolveActualQuantityValue(item.actual_quantity, item.quantity);
+            totalBeforeAddlDisc += effectiveQty * item.unit_price * (1 - itemDisc);
         });
         const addlDiscAmount = totalBeforeAddlDisc * (addlDiscPercent / 100);
 
