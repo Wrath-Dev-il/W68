@@ -36,26 +36,35 @@ class ConvertSelectedLedgerPcToSet extends Command
         $to = (string) $this->option('to');
 
         $rows = DB::connection('ledger')
-            ->table('product_ledgers as pl')
-            ->leftJoin('core4_masterlist.products as p', 'p.id', '=', 'pl.product_id')
-            ->whereIn('pl.id', $ids->all())
-            ->orderBy('pl.id')
+            ->table('product_ledgers')
+            ->whereIn('id', $ids->all())
+            ->orderBy('id')
             ->get([
-                'pl.id',
-                'pl.product_id',
-                'pl.date',
-                'pl.transaction_type',
-                'pl.oum',
-                'pl.quantity_in',
-                'pl.quantity_out',
-                'pl.balance_stock',
-                'pl.junk',
-                'pl.transaction_number',
-                'pl.reference_number',
-                'pl.remarks',
-                'p.product_code',
-                'p.description',
+                'id',
+                'product_id',
+                'date',
+                'transaction_type',
+                'oum',
+                'quantity_in',
+                'quantity_out',
+                'balance_stock',
+                'junk',
+                'transaction_number',
+                'reference_number',
+                'remarks',
             ]);
+
+        $products = DB::connection('masterlist')
+            ->table('products')
+            ->whereIn('id', $rows->pluck('product_id')->unique()->values()->all())
+            ->get(['id', 'product_code', 'description'])
+            ->keyBy('id');
+
+        foreach ($rows as $row) {
+            $product = $products->get($row->product_id);
+            $row->product_code = $product->product_code ?? null;
+            $row->description = $product->description ?? null;
+        }
 
         if ($rows->count() !== $ids->count()) {
             $found = $rows->pluck('id')->map(fn ($id) => (int) $id)->all();
