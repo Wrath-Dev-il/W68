@@ -13,6 +13,7 @@ class ConvertProductLedgerPcOutToSet extends Command
         {--product-code= : Exact product code to resolve}
         {--from=2023-01-01 : Start date (inclusive)}
         {--to=2025-12-31 : End date (inclusive)}
+        {--skip-odd : Skip odd quantities instead of aborting; skipped rows remain PC/PCS}
         {--apply : Apply the update (default is dry-run)}';
 
     protected $description = 'Convert PC/PCS OUT ledger rows to SET using 2 PC = 1 SET without changing stock balances.';
@@ -52,22 +53,24 @@ class ConvertProductLedgerPcOutToSet extends Command
             return self::FAILURE;
         }
 
-        $rows = $this->matchingQuery($productId, $from, $to)
+        $allRows = $this->matchingQuery($productId, $from, $to)
             ->orderBy('date')
             ->orderBy('id')
             ->get();
 
-        if ($rows->isEmpty()) {
+        if ($allRows->isEmpty()) {
             $this->info("No PC/PCS OUT ledger rows found for product {$product->product_code} ({$productId}) from {$from} to {$to}.");
             $this->line('Nothing to update. 2026+ rows are outside this command range.');
 
             return self::SUCCESS;
         }
 
-        $oddRows = $rows->filter(fn ($row) => ((int) $row->quantity_out % 2) !== 0);
+        $oddRows = $allRows->filter(fn ($row) => ((int) $row->quantity_out % 2) !== 0)->values();
+        $skipOdd = (bool) $this->option('skip-odd');
 
-        if ($oddRows->isNotEmpty()) {
+        if ($oddRows->isNotEmpty() && ! $skipOdd) {
             $this->error('Aborted: some OUT quantities are odd and cannot be converted with 2 PC = 1 SET.');
+            $this->line('Use --skip-odd to convert only the even rows and leave the odd rows as PC/PCS.');
             $this->table(
                 ['ID', 'Date', 'OUM', 'Quantity Out', 'Balance Stock'],
                 $oddRows->map(fn ($row) => [
@@ -80,6 +83,31 @@ class ConvertProductLedgerPcOutToSet extends Command
             );
 
             return self::FAILURE;
+        }
+
+        $rows = $skipOdd
+            ? $allRows->filter(fn ($row) => ((int) $row->quantity_out % 2) === 0)->values()
+            : $allRows;
+
+        if ($rows->isEmpty()) {
+            $this->warn("No even-quantity PC/PCS OUT rows to convert for {$product->product_code} ({$productId}).");
+            $this->line("All {$oddRows->count()} matching row(s) have odd quantities and were skipped.");
+
+            return self::SUCCESS;
+        }
+
+        if ($oddRows->isNotEmpty()) {
+            $this->warn("Skipping {$oddRows->count()} odd-quantity row(s). They will remain PC/PCS.");
+            $this->table(
+                ['ID', 'Date', 'OUM', 'Quantity Out (skipped)', 'Balance Stock'],
+                $oddRows->map(fn ($row) => [
+                    $row->id,
+                    $row->date,
+                    $row->oum,
+                    $row->quantity_out,
+                    $row->balance_stock,
+                ])->all()
+            );
         }
 
         $totalPcOut = (int) $rows->sum('quantity_out');
@@ -117,28 +145,28 @@ class ConvertProductLedgerPcOutToSet extends Command
             return self::SUCCESS;
         }
 
-        $backupTable = 'product_ledgers_pc_out_backup_'.now()->format('Ymd_His');
+        $backupTable = 'product_ledgers_pc_out_backup_'.$productId.'_'.now()->format('Ymd_His');
+        $ids = $rows->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $idList = implode(',', $ids);
 
         DB::connection('ledger')->statement(
             "CREATE TABLE `{$backupTable}` AS
              SELECT * FROM `product_ledgers`
-             WHERE product_id = ?
-               AND transaction_type = 'OUT'
-               AND quantity_out > 0
-               AND UPPER(TRIM(oum)) IN ('PC', 'PCS')
-               AND `date` >= ?
-               AND `date` <= ?",
-            [$productId, $from, $to]
+             WHERE `id` IN ({$idList})"
         );
 
-        $affected = DB::connection('ledger')->transaction(function () use ($productId, $from, $to) {
-            return $this->matchingQuery($productId, $from, $to)->update([
-                'oum' => 'SET',
-                'quantity_out' => DB::raw('quantity_out / 2'),
-            ]);
+        $affected = DB::connection('ledger')->transaction(function () use ($ids) {
+            return DB::connection('ledger')
+                ->table('product_ledgers')
+                ->whereIn('id', $ids)
+                ->update([
+                    'oum' => 'SET',
+                    'quantity_out' => DB::raw('quantity_out / 2'),
+                ]);
         });
 
         $remaining = $this->matchingQuery($productId, $from, $to)->count();
+        $remainingSkipped = $skipOdd ? $oddRows->count() : 0;
 
         $latestAfter = DB::connection('ledger')
             ->table('product_ledgers')
@@ -149,7 +177,7 @@ class ConvertProductLedgerPcOutToSet extends Command
 
         $this->info("Updated {$affected} ledger row(s).");
         $this->line("Backup table: {$backupTable}");
-        $this->line("Remaining PC/PCS OUT rows in range: {$remaining}");
+        $this->line("Remaining PC/PCS OUT rows in range: {$remaining}".($remainingSkipped > 0 ? " (includes {$remainingSkipped} skipped odd row(s))" : ''));
         $this->line('Latest balance before: '.($latestBefore->balance_stock ?? 'n/a'));
         $this->line('Latest balance after: '.($latestAfter->balance_stock ?? 'n/a'));
 
@@ -159,6 +187,7 @@ class ConvertProductLedgerPcOutToSet extends Command
             'from' => $from,
             'to' => $to,
             'rows_updated' => $affected,
+            'rows_skipped_odd' => $remainingSkipped,
             'pc_out_total' => $totalPcOut,
             'set_out_total' => $totalSetOut,
             'backup_table' => $backupTable,
