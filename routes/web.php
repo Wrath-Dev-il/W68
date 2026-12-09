@@ -833,6 +833,17 @@ if (!function_exists('hatdogRegularProxyToAdminRoute')) {
             'admin.payments.data',
             'admin.payments.customer',
             'admin.payments.customer.returns',
+            'admin.payments.overdue-notifications',
+            'admin.payments.return.lookup',
+            'admin.payments.history.data',
+            'admin.payments.history.payors',
+            'admin.payments.history.payor',
+            'admin.payments.history.items',
+            'admin.payments.history.ledger',
+            'admin.payments.history.detail',
+            'admin.payments.groups.data',
+            'admin.payments.groups.detail',
+            'admin.sales-note.rush-notifications',
             'admin.sales-report.print-soa',
             'admin.sales-report.print-data',
             'admin.inv-adjust.data',
@@ -863,12 +874,16 @@ if (!function_exists('hatdogRegularProxyToAdminRoute')) {
                 $pos = 0;
                 foreach ($closureParams as $param) {
                     $paramName = $param->getName();
+                    $paramType = $param->getType();
+                    $typeName = $paramType instanceof \ReflectionNamedType ? $paramType->getName() : '';
                     if (array_key_exists($paramName, $routeParameters)) {
-                        $args[] = $routeParameters[$paramName];
-                    } elseif ($paramName === 'request' || ($param->hasType() && is_a((string) ($param->getType() instanceof \ReflectionNamedType ? $param->getType()->getName() : ''), \Illuminate\Http\Request::class, true))) {
+                        $val = $routeParameters[$paramName];
+                        $args[] = $typeName === 'int' ? (int) $val : $val;
+                    } elseif ($paramName === 'request' || ($param->hasType() && is_a($typeName, \Illuminate\Http\Request::class, true))) {
                         $args[] = request();
                     } elseif (isset($positionalValues[$pos])) {
-                        $args[] = $positionalValues[$pos++];
+                        $val = $positionalValues[$pos++];
+                        $args[] = $typeName === 'int' ? (int) $val : $val;
                     } elseif ($param->isDefaultValueAvailable()) {
                         $args[] = $param->getDefaultValue();
                     } else {
@@ -14738,34 +14753,38 @@ Route::get('/admin/sales/sales-note/rush-notifications', function (\Illuminate\H
     if (!$user) return response()->json(['error' => 'Unauthorized'], 403);
 
     try {
-        // Get rush orders that are Open or Partial status and older than 1 day
-        $oneDayAgo = \Carbon\Carbon::now()->subDay();
+        $payload = app(\App\Services\PaymentsReadService::class)->rememberRushNotifications(30, function () {
+            // Get rush orders that are Open or Partial status and older than 1 day
+            $oneDayAgo = \Carbon\Carbon::now()->subDay();
 
-        $overdueRushNotes = \App\Models\SalesNote::where('is_rush', 1)
-            ->whereIn('status', ['Open', 'Partial'])
-            ->where('created_at', '<=', $oneDayAgo)
-            ->orderBy('created_at', 'asc')
-            ->get()
-            ->map(function ($note) {
-                $daysOverdue = \Carbon\Carbon::parse($note->created_at)->diffInDays(\Carbon\Carbon::now());
-                return [
-                    'id' => $note->id,
-                    'sales_number' => $note->sales_number,
-                    'customer_name' => $note->customer_name,
-                    'order_date' => $note->order_date,
-                    'created_at' => $note->created_at,
-                    'days_overdue' => $daysOverdue,
-                    'net_total' => $note->net_total,
-                    'salesman' => $note->salesman,
-                    'status' => $note->status,
-                ];
-            });
+            $overdueRushNotes = \App\Models\SalesNote::where('is_rush', 1)
+                ->whereIn('status', ['Open', 'Partial'])
+                ->where('created_at', '<=', $oneDayAgo)
+                ->orderBy('created_at', 'asc')
+                ->get()
+                ->map(function ($note) {
+                    $daysOverdue = \Carbon\Carbon::parse($note->created_at)->diffInDays(\Carbon\Carbon::now());
+                    return [
+                        'id' => $note->id,
+                        'sales_number' => $note->sales_number,
+                        'customer_name' => $note->customer_name,
+                        'order_date' => $note->order_date,
+                        'created_at' => $note->created_at,
+                        'days_overdue' => $daysOverdue,
+                        'net_total' => $note->net_total,
+                        'salesman' => $note->salesman,
+                        'status' => $note->status,
+                    ];
+                });
 
-        return response()->json([
-            'success' => true,
-            'count' => $overdueRushNotes->count(),
-            'notifications' => $overdueRushNotes,
-        ]);
+            return [
+                'success' => true,
+                'count' => $overdueRushNotes->count(),
+                'notifications' => $overdueRushNotes,
+            ];
+        });
+
+        return response()->json($payload);
     } catch (\Exception $e) {
         return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
     }
@@ -14777,61 +14796,65 @@ Route::get('/admin/payments/overdue-notifications', function (\Illuminate\Http\R
     if (!$user) return response()->json(['error' => 'Unauthorized'], 403);
 
     try {
-        // Customer terms live on the masterlist MariaDB service. Resolve them
-        // first, then query sales orders on the sales service.
-        $customerTerms = DB::connection('masterlist')->table('customers')
-            ->whereNotNull('terms')
-            ->where('terms', '>', 0)
-            ->pluck('terms', 'id');
+        $payload = app(\App\Services\PaymentsReadService::class)->rememberOverdueNotifications('payments_bell', 30, function () {
+            // Customer terms live on the masterlist MariaDB service. Resolve them
+            // first, then query sales orders on the sales service.
+            $customerTerms = DB::connection('masterlist')->table('customers')
+                ->whereNotNull('terms')
+                ->where('terms', '>', 0)
+                ->pluck('terms', 'id');
 
-        $overdueInvoices = collect();
-        if ($customerTerms->isNotEmpty()) {
-            $overdueInvoices = DB::connection('sales')
-                ->table('sales_orders as so')
-                ->whereIn('so.customer_id', $customerTerms->keys()->all())
-                ->whereIn('so.status', ['Confirmed', 'Partial'])
-                ->select(
-                    'so.id',
-                    'so.order_number',
-                    'so.customer_id',
-                    'so.customer_name',
-                    'so.total_amount',
-                    'so.status',
-                    'so.created_at'
-                )
-                ->get()
-                ->map(function ($invoice) use ($customerTerms) {
-                    $createdDate = \Carbon\Carbon::parse($invoice->created_at);
-                    $daysOld = $createdDate->diffInDays(\Carbon\Carbon::now());
-                    $terms = (int) ($customerTerms->get((int) $invoice->customer_id) ?? 0);
-                    $daysOverdue = $daysOld - $terms;
+            $overdueInvoices = collect();
+            if ($customerTerms->isNotEmpty()) {
+                $overdueInvoices = DB::connection('sales')
+                    ->table('sales_orders as so')
+                    ->whereIn('so.customer_id', $customerTerms->keys()->all())
+                    ->whereIn('so.status', ['Confirmed', 'Partial'])
+                    ->select(
+                        'so.id',
+                        'so.order_number',
+                        'so.customer_id',
+                        'so.customer_name',
+                        'so.total_amount',
+                        'so.status',
+                        'so.created_at'
+                    )
+                    ->get()
+                    ->map(function ($invoice) use ($customerTerms) {
+                        $createdDate = \Carbon\Carbon::parse($invoice->created_at);
+                        $daysOld = $createdDate->diffInDays(\Carbon\Carbon::now());
+                        $terms = (int) ($customerTerms->get((int) $invoice->customer_id) ?? 0);
+                        $daysOverdue = $daysOld - $terms;
 
-                    if ($daysOverdue > 0) {
-                        return [
-                            'id' => $invoice->id,
-                            'order_number' => $invoice->order_number,
-                            'customer_id' => $invoice->customer_id,
-                            'customer_name' => $invoice->customer_name,
-                            'total_amount' => $invoice->total_amount,
-                            'status' => $invoice->status,
-                            'created_at' => $invoice->created_at,
-                            'invoice_age_days' => $daysOld,
-                            'customer_terms' => $terms,
-                            'days_overdue' => $daysOverdue,
-                        ];
-                    }
-                    return null;
-                })
-                ->filter()
-                ->sortByDesc('days_overdue')
-                ->values();
-        }
+                        if ($daysOverdue > 0) {
+                            return [
+                                'id' => $invoice->id,
+                                'order_number' => $invoice->order_number,
+                                'customer_id' => $invoice->customer_id,
+                                'customer_name' => $invoice->customer_name,
+                                'total_amount' => $invoice->total_amount,
+                                'status' => $invoice->status,
+                                'created_at' => $invoice->created_at,
+                                'invoice_age_days' => $daysOld,
+                                'customer_terms' => $terms,
+                                'days_overdue' => $daysOverdue,
+                            ];
+                        }
+                        return null;
+                    })
+                    ->filter()
+                    ->sortByDesc('days_overdue')
+                    ->values();
+            }
 
-        return response()->json([
-            'success' => true,
-            'count' => $overdueInvoices->count(),
-            'notifications' => $overdueInvoices,
-        ]);
+            return [
+                'success' => true,
+                'count' => $overdueInvoices->count(),
+                'notifications' => $overdueInvoices,
+            ];
+        });
+
+        return response()->json($payload);
     } catch (\Exception $e) {
         return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
     }
@@ -25200,460 +25223,7 @@ if (!function_exists('hatdogBuildPaymentOnlineInvoices')) {
      */
     function hatdogBuildPaymentOnlineInvoices($customerId = null, string $search = '')
     {
-        $rows = [];
-        $rowAuthority = [];
-        $rowTimestamp = [];
-        $searchLower = mb_strtolower(trim($search));
-        $isSourceSearch = $searchLower === 'online' || $searchLower === 'local';
-        $normalizeInvoice = static fn ($value) => strtoupper(preg_replace('/\s+/', '', trim((string) $value)));
-
-        $parseInvoiceValues = static function ($value): array {
-            if (is_array($value)) {
-                return array_values(array_filter(array_map(
-                    static fn ($invoice) => trim((string) $invoice),
-                    $value
-                ), static fn ($invoice) => $invoice !== ''));
-            }
-
-            $raw = trim((string) ($value ?? ''));
-            if ($raw === '') return [];
-
-            $decoded = json_decode($raw, true);
-            if (is_array($decoded)) {
-                return array_values(array_filter(array_map(
-                    static fn ($invoice) => trim((string) $invoice),
-                    $decoded
-                ), static fn ($invoice) => $invoice !== ''));
-            }
-
-            return array_values(array_filter(array_map(
-                static fn ($invoice) => trim((string) $invoice),
-                explode(',', $raw)
-            ), static fn ($invoice) => $invoice !== ''));
-        };
-
-        // W68_PAYMENTS_MULTI_CUSTOMER_FILTER_20260909
-        // Payments-only aliases. The active Payments table can pass a page of
-        // customer IDs so Online Report resolution is limited to that page.
-        $shopeePaymentCustomerIds = [1029, 1433];
-        $hasCustomerFilter = $customerId !== null;
-        $requestedCustomerIds = $customerId === null
-            ? []
-            : (is_array($customerId) ? $customerId : [$customerId]);
-        $requestedCustomerIds = array_values(array_unique(array_filter(array_map(
-            static fn ($id) => (int) $id,
-            $requestedCustomerIds
-        ), static fn ($id) => $id > 0)));
-
-        if ($hasCustomerFilter && empty($requestedCustomerIds)) {
-            return [];
-        }
-
-        $paymentCustomerIds = [];
-        foreach ($requestedCustomerIds as $requestedCustomerId) {
-            if (in_array($requestedCustomerId, $shopeePaymentCustomerIds, true)) {
-                array_push($paymentCustomerIds, ...$shopeePaymentCustomerIds);
-            } else {
-                $paymentCustomerIds[] = $requestedCustomerId;
-            }
-        }
-        $paymentCustomerIds = array_values(array_unique($paymentCustomerIds));
-        $preferredShopeeCustomerId = collect($requestedCustomerIds)
-            ->first(fn ($id) => in_array((int) $id, $shopeePaymentCustomerIds, true));
-
-        // Resolve finalized ONL Sales Orders BEFORE applying Online Report JSON filters.
-        $onlineOrdersQ = DB::connection('sales')->table('sales_orders')
-            ->where('order_number', 'LIKE', 'ONL-%')
-            ->whereIn('status', ['Confirmed', 'Closed']);
-
-        if ($hasCustomerFilter) {
-            $onlineOrdersQ->whereIn('customer_id', $paymentCustomerIds);
-        }
-
-        $onlineOrders = $onlineOrdersQ
-            ->get([
-                'id',
-                'order_number',
-                'customer_id',
-                'customer_name',
-                'invoice_numbers',
-                'total_amount',
-                'status',
-                'created_at',
-                'updated_at',
-            ]);
-
-        $onlineOrdersByReportIndex = [];
-        $orderReportIds = [];
-        $onlineOrderIds = [];
-
-        foreach ($onlineOrders as $order) {
-            if (!preg_match('/^ONL-(\d+)-(\d+)/', (string) $order->order_number, $matches)) continue;
-
-            $reportId = (int) $matches[1];
-            $orderIndex = (int) $matches[2];
-
-            $onlineOrdersByReportIndex[$reportId][$orderIndex] = $order;
-            $orderReportIds[$reportId] = true;
-            $onlineOrderIds[(int) $order->id] = true;
-        }
-
-        $reportsQ = DB::connection('sales')->table('online_reports')
-            ->select('id', 'status', 'prices', 'invoice_numbers', 'notes_data', 'created_at', 'updated_at')
-            ->whereIn('status', ['generated', 'migrated']);
-
-        if ($hasCustomerFilter) {
-            // A matching finalized ONL Sales Order always keeps its report eligible.
-            // notes_data customer matching is fallback-only for legacy/migrated rows.
-            $reportIdsFromOrders = array_keys($orderReportIds);
-
-            $reportsQ->where(function ($q) use ($reportIdsFromOrders, $paymentCustomerIds) {
-                if (!empty($reportIdsFromOrders)) {
-                    $q->whereIn('id', $reportIdsFromOrders)
-                        ->orWhere(function ($notesQ) use ($paymentCustomerIds) {
-                            foreach ($paymentCustomerIds as $index => $candidateId) {
-                                $method = $index === 0 ? 'where' : 'orWhere';
-                                $notesQ->{$method}(function ($idQ) use ($candidateId) {
-                                    $idQ->where('notes_data', 'LIKE', '%"customer_id":' . $candidateId . '%')
-                                        ->orWhere('notes_data', 'LIKE', '%"customer_id": ' . $candidateId . '%');
-                                });
-                            }
-                        });
-                } else {
-                    $q->where(function ($notesQ) use ($paymentCustomerIds) {
-                        foreach ($paymentCustomerIds as $index => $candidateId) {
-                            $method = $index === 0 ? 'where' : 'orWhere';
-                            $notesQ->{$method}(function ($idQ) use ($candidateId) {
-                                $idQ->where('notes_data', 'LIKE', '%"customer_id":' . $candidateId . '%')
-                                    ->orWhere('notes_data', 'LIKE', '%"customer_id": ' . $candidateId . '%');
-                            });
-                        }
-                    });
-                }
-            });
-        }
-
-        // Do not pre-filter invoice/customer search against Online Report snapshot fields.
-        // Search is applied after the authoritative Sales Order has been resolved.
-        $reports = $reportsQ->orderBy('created_at', 'desc')->get();
-
-        // Some historical finalized ONL Sales Orders have no surviving online_reports row.
-        // Keep them readable by synthesizing metadata in memory only.
-        $reportIdsLoaded = $reports->pluck('id')->map(fn ($id) => (int) $id)->flip();
-        foreach ($onlineOrdersByReportIndex as $reportId => $ordersForReport) {
-            if ($reportIdsLoaded->has((int) $reportId)) continue;
-
-            $firstOrder = collect($ordersForReport)->sortKeys()->first();
-            $reports->push((object) [
-                'id' => (int) $reportId,
-                'status' => 'generated',
-                'prices' => '[]',
-                'invoice_numbers' => '[]',
-                'notes_data' => '[]',
-                'created_at' => $firstOrder->created_at ?? null,
-                'updated_at' => $firstOrder->updated_at ?? $firstOrder->created_at ?? null,
-            ]);
-        }
-
-        // First pass: gather product IDs for Online Report snapshot fallback and identify
-        // only the damaged legacy reports that may need a read-only Product Ledger fallback.
-        $productIdSet = [];
-        $ledgerFallbackReportIds = [];
-
-        foreach ($reports as $report) {
-            $reportId = (int) $report->id;
-            $reportInvoiceValues = $parseInvoiceValues($report->invoice_numbers ?? null);
-            $notesData = json_decode($report->notes_data ?? '[]', true);
-            if (!is_array($notesData)) $notesData = [];
-
-            $hasPositiveSnapshotAmount = false;
-            foreach ($notesData as $note) {
-                if (!is_array($note)) continue;
-
-                if ((float) ($note['net_total'] ?? 0) > 0) {
-                    $hasPositiveSnapshotAmount = true;
-                }
-
-                if (!isset($note['items']) || !is_array($note['items'])) continue;
-                foreach ($note['items'] as $item) {
-                    if (!is_array($item)) continue;
-
-                    $productId = (int) ($item['product_id'] ?? 0);
-                    if ($productId > 0) $productIdSet[$productId] = true;
-
-                    if ((float) ($item['subtotal'] ?? 0) > 0) {
-                        $hasPositiveSnapshotAmount = true;
-                    }
-                }
-            }
-
-            if (!isset($onlineOrdersByReportIndex[$reportId])
-                && (empty($reportInvoiceValues) || !$hasPositiveSnapshotAmount)) {
-                $ledgerFallbackReportIds[$reportId] = true;
-            }
-        }
-
-        $productMap = collect();
-        foreach (array_chunk(array_keys($productIdSet), 1000) as $productIdChunk) {
-            $chunk = DB::connection('masterlist')->table('products')
-                ->whereIn('id', $productIdChunk)
-                ->get(['id', 'price_online', 'selling_price'])
-                ->keyBy('id');
-            $productMap = $productMap->merge($chunk);
-        }
-
-        // Sales Order item subtotal is the first amount fallback after sales_orders.total_amount.
-        $onlineOrderItemTotals = [];
-        foreach (array_chunk(array_keys($onlineOrderIds), 1000) as $orderIdChunk) {
-            $itemTotals = DB::connection('sales')->table('sales_order_items')
-                ->whereIn('sales_order_id', $orderIdChunk)
-                ->select('sales_order_id', DB::raw('SUM(subtotal) as subtotal_total'))
-                ->groupBy('sales_order_id')
-                ->get();
-
-            foreach ($itemTotals as $itemTotal) {
-                $onlineOrderItemTotals[(int) $itemTotal->sales_order_id] = (float) ($itemTotal->subtotal_total ?? 0);
-            }
-        }
-
-        // Product Ledger is read-only and queried only for damaged historical reports that
-        // have neither a finalized ONL Sales Order nor a usable Online Report snapshot.
-        $ledgerFallbackByReport = [];
-        foreach (array_chunk(array_keys($ledgerFallbackReportIds), 1000) as $reportIdChunk) {
-            $ledgerRows = DB::connection('ledger')->table('product_ledgers')
-                ->where('source_type', 'online_report')
-                ->whereIn('source_id', $reportIdChunk)
-                ->get([
-                    'source_id',
-                    'reference_number',
-                    'customer_id',
-                    'entity_name',
-                    'quantity_out',
-                    'price',
-                    'created_at',
-                ]);
-
-            foreach ($ledgerRows as $ledgerRow) {
-                $reportId = (int) $ledgerRow->source_id;
-                $referenceNo = trim((string) ($ledgerRow->reference_number ?? ''));
-                $invoiceKey = $normalizeInvoice($referenceNo);
-                if ($invoiceKey === '') $invoiceKey = '__NO_INVOICE__';
-
-                if (!isset($ledgerFallbackByReport[$reportId][$invoiceKey])) {
-                    $ledgerFallbackByReport[$reportId][$invoiceKey] = [
-                        'invoice_no' => $referenceNo,
-                        'customer_id' => (int) ($ledgerRow->customer_id ?? 0),
-                        'customer_name' => trim((string) ($ledgerRow->entity_name ?? '')),
-                        'amount' => 0.0,
-                        'created_at' => $ledgerRow->created_at ?? null,
-                    ];
-                }
-
-                $ledgerFallbackByReport[$reportId][$invoiceKey]['amount'] +=
-                    (float) ($ledgerRow->quantity_out ?? 0) * (float) ($ledgerRow->price ?? 0);
-            }
-        }
-
-        foreach ($reports as $report) {
-            $reportId = (int) $report->id;
-            $invoiceNumbers = $parseInvoiceValues($report->invoice_numbers ?? null);
-            $notesData = json_decode($report->notes_data ?? '[]', true);
-            $prices = json_decode($report->prices ?? '[]', true);
-            if (!is_array($notesData)) $notesData = [];
-            if (!is_array($prices)) $prices = [];
-
-            $ordersForReport = $onlineOrdersByReportIndex[$reportId] ?? [];
-            $orderCount = empty($ordersForReport) ? 0 : (max(array_keys($ordersForReport)) + 1);
-            $count = max(count($invoiceNumbers), count($notesData), $orderCount);
-
-            for ($noteIndex = 0; $noteIndex < $count; $noteIndex++) {
-                $order = $ordersForReport[$noteIndex] ?? null;
-                $orderInvoiceValues = $order ? $parseInvoiceValues($order->invoice_numbers ?? null) : [];
-
-                // Finalized ONL Sales Order invoice number wins over Online Report JSON.
-                $invoiceNo = trim((string) ($orderInvoiceValues[0] ?? ($invoiceNumbers[$noteIndex] ?? '')));
-
-                $note = $notesData[$noteIndex] ?? (count($notesData) === 1 ? $notesData[0] : null);
-                $note = is_array($note) ? $note : null;
-                $noteItems = ($note && isset($note['items']) && is_array($note['items'])) ? $note['items'] : [];
-
-                $ledgerCandidates = $ledgerFallbackByReport[$reportId] ?? [];
-                $ledgerInfo = null;
-
-                if (!empty($ledgerCandidates)) {
-                    $invoiceKey = $normalizeInvoice($invoiceNo);
-                    if ($invoiceKey !== '' && isset($ledgerCandidates[$invoiceKey])) {
-                        $ledgerInfo = $ledgerCandidates[$invoiceKey];
-                    } elseif (count($ledgerCandidates) === 1) {
-                        $ledgerInfo = reset($ledgerCandidates);
-                    } elseif ($invoiceNo === '') {
-                        $ledgerInfo = collect($ledgerCandidates)->values()->get($noteIndex)
-                            ?? collect($ledgerCandidates)->values()->first();
-                    }
-                }
-
-                if ($invoiceNo === '' && $ledgerInfo) {
-                    $invoiceNo = trim((string) ($ledgerInfo['invoice_no'] ?? ''));
-                }
-                if ($invoiceNo === '') continue;
-
-                $resolvedCustomerId = $order && (int) ($order->customer_id ?? 0) > 0
-                    ? (int) $order->customer_id
-                    : (int) (($note['customer_id'] ?? 0) ?: ($ledgerInfo['customer_id'] ?? 0));
-
-                $resolvedCustomerName = $order && trim((string) ($order->customer_name ?? '')) !== ''
-                    ? trim((string) $order->customer_name)
-                    : trim((string) (($note['customer_name'] ?? '') ?: ($ledgerInfo['customer_name'] ?? '')));
-
-                // Apply customer filtering only after the authoritative ONL Sales Order is resolved.
-                if ($hasCustomerFilter && !in_array($resolvedCustomerId, $paymentCustomerIds, true)) {
-                    continue;
-                }
-
-                // Treat historical 1029/1433 Shopee IDs as one Payments read group only.
-                $outputCustomerId = $resolvedCustomerId;
-                if (in_array($resolvedCustomerId, $shopeePaymentCustomerIds, true)) {
-                    $outputCustomerId = $hasCustomerFilter && $preferredShopeeCustomerId
-                        ? (int) $preferredShopeeCustomerId
-                        : 1029;
-
-                    if ($outputCustomerId === 1029 && $resolvedCustomerId === 1433) {
-                        $resolvedCustomerName = 'SHOPEE ONLINE BUYERS';
-                    }
-                }
-
-                if ($search !== '' && !$isSourceSearch) {
-                    $documentDate = $order->created_at ?? $report->created_at ?? null;
-                    $displayDate = $documentDate ? date('m/d/Y', strtotime($documentDate)) : '';
-                    $haystack = mb_strtolower(
-                        $invoiceNo . '|' .
-                        $resolvedCustomerName . '|' .
-                        ($order->order_number ?? '') . '|' .
-                        ($documentDate ?? '') . '|' .
-                        $displayDate
-                    );
-                    if (mb_strpos($haystack, $searchLower) === false) continue;
-                }
-
-                // Existing Online Report price/item calculation is retained only as fallback.
-                $reportAmount = 0.0;
-                foreach ($noteItems as $item) {
-                    if (!is_array($item)) continue;
-
-                    $quantity = (float) ($item['quantity'] ?? 0);
-                    if ($quantity <= 0) continue;
-
-                    $productId = (int) ($item['product_id'] ?? 0);
-                    $itemId = $item['id'] ?? null;
-                    $product = $productId > 0 ? $productMap->get($productId) : null;
-                    $resolvedPrice = 0.0;
-
-                    if ($productId > 0 && isset($prices[(string) $productId]) && (float) $prices[(string) $productId] > 0) {
-                        $resolvedPrice = (float) $prices[(string) $productId];
-                    }
-                    if ($resolvedPrice <= 0 && $itemId !== null) {
-                        $itemPriceKey = $noteIndex . '-' . $itemId;
-                        if (isset($prices[$itemPriceKey]) && (float) $prices[$itemPriceKey] > 0) {
-                            $resolvedPrice = (float) $prices[$itemPriceKey];
-                        }
-                    }
-                    if ($resolvedPrice <= 0 && $product && (float) ($product->price_online ?? 0) > 0) {
-                        $resolvedPrice = (float) $product->price_online;
-                    }
-                    if ($resolvedPrice <= 0 && (float) ($item['unit_price'] ?? 0) > 0) {
-                        $resolvedPrice = (float) $item['unit_price'];
-                    }
-                    if ($resolvedPrice <= 0 && $product && (float) ($product->selling_price ?? 0) > 0) {
-                        $resolvedPrice = (float) $product->selling_price;
-                    }
-
-                    $reportAmount += $quantity * $resolvedPrice;
-                }
-
-                if ($reportAmount <= 0) {
-                    $reportAmount = (float) (($note['net_total'] ?? 0) ?: 0);
-                }
-
-                if ($reportAmount <= 0 && count($noteItems) > 0) {
-                    $reportAmount = array_sum(array_map(
-                        static fn ($item) => is_array($item)
-                            ? (float) ($item['subtotal'] ?? 0)
-                            : 0.0,
-                        $noteItems
-                    ));
-                }
-
-                $amount = 0.0;
-                $authorityRank = 0;
-
-                $salesOrderTotal = $order ? (float) ($order->total_amount ?? 0) : 0.0;
-                $salesOrderItemTotal = $order
-                    ? (float) ($onlineOrderItemTotals[(int) $order->id] ?? 0)
-                    : 0.0;
-                $ledgerAmount = (float) ($ledgerInfo['amount'] ?? 0);
-
-                if ($order && $salesOrderTotal > 0) {
-                    $amount = $salesOrderTotal;
-                    $authorityRank = 4;
-                } elseif ($order && $salesOrderItemTotal > 0) {
-                    $amount = $salesOrderItemTotal;
-                    $authorityRank = 3;
-                } elseif ($reportAmount > 0) {
-                    $amount = $reportAmount;
-                    $authorityRank = 2;
-                } elseif ($ledgerAmount > 0) {
-                    $amount = $ledgerAmount;
-                    $authorityRank = 1;
-                }
-
-                $rowKey = $normalizeInvoice($invoiceNo);
-                if ($rowKey === '') continue;
-
-                $candidateTimestamp = strtotime((string) (
-                    $order->updated_at
-                    ?? $order->created_at
-                    ?? $report->updated_at
-                    ?? $report->created_at
-                    ?? '1970-01-01'
-                )) ?: 0;
-
-                if (isset($rows[$rowKey])) {
-                    $existingRank = (int) ($rowAuthority[$rowKey] ?? 0);
-                    $existingTimestamp = (int) ($rowTimestamp[$rowKey] ?? 0);
-
-                    if ($authorityRank < $existingRank
-                        || ($authorityRank === $existingRank && $candidateTimestamp <= $existingTimestamp)) {
-                        continue;
-                    }
-                }
-
-                $rows[$rowKey] = (object) [
-                    'source_type' => 'online_report',
-                    'source_id' => $reportId,
-                    'invoice_index' => $noteIndex,
-                    'po_no' => $invoiceNo,
-                    'sales_note_no' => null,
-                    'sales_note_amount' => null,
-                    'invoice_no' => $invoiceNo,
-                    'customer_id' => $outputCustomerId,
-                    'customer_name' => $resolvedCustomerName !== '' ? $resolvedCustomerName : '---',
-                    'amount' => round($amount, 2),
-                    'status' => $order->status ?? $report->status,
-                    // Invoice Date follows the finalized ONL Sales Order when available.
-                    'created_at' => $order->created_at ?? $ledgerInfo['created_at'] ?? $report->created_at,
-                    'updated_at' => $order->updated_at
-                        ?? $order->created_at
-                        ?? $report->updated_at
-                        ?? $report->created_at,
-                    'order_date' => null,
-                    'waybill_date' => null,
-                ];
-                $rowAuthority[$rowKey] = $authorityRank;
-                $rowTimestamp[$rowKey] = $candidateTimestamp;
-            }
-        }
-
-        return array_values($rows);
+        return app(\App\Services\PaymentsReadService::class)->buildPaymentOnlineInvoices($customerId, $search);
     }
 }
 
@@ -25670,839 +25240,7 @@ Route::get('/admin/payments/data', function () {
     if (!$user) return response()->json(['error' => 'Unauthorized'], 403);
 
     try {
-        $paidRows = DB::connection('accounting')->table('process_payment_invoices')
-            ->select(
-                'source_type',
-                'source_id',
-                DB::raw('SUM(paid_amount) as paid_total'),
-                DB::raw('SUM(adjustment) as adjustment_total'),
-                DB::raw('MAX(created_at) as latest_payment_at')
-            )
-            ->groupBy('source_type', 'source_id')
-            ->get()
-            ->keyBy(fn ($row) => $row->source_type . ':' . $row->source_id);
-
-        // Online payments are keyed per exact invoice number (one report can hold several invoices)
-        $onlinePaidRows = DB::connection('accounting')->table('process_payment_invoices')
-            ->select(
-                'source_type',
-                'source_id',
-                'invoice_no',
-                DB::raw('SUM(paid_amount) as paid_total'),
-                DB::raw('SUM(adjustment) as adjustment_total'),
-                DB::raw('MAX(created_at) as latest_payment_at')
-            )
-            ->where('source_type', 'online_report')
-            ->groupBy('source_type', 'source_id', 'invoice_no')
-            ->get()
-            ->keyBy(fn ($row) => $row->source_type . ':' . $row->source_id . ':' . $row->invoice_no);
-
-        $normalizeInvKey = static fn ($v) => strtoupper(preg_replace('/\s+/', '', trim((string) $v)));
-
-        $rawReturnRows = DB::connection('sales')->table('sales_returns as sr')
-            ->join('sales_return_items as sri', 'sri.sales_return_id', '=', 'sr.id')
-            ->whereNotNull('sr.invoice_no')
-            ->whereRaw("UPPER(TRIM(COALESCE(sr.status, ''))) NOT IN ('CANCELLED', 'VOID')")
-            ->select(
-                'sr.invoice_no',
-                'sr.status',
-                DB::raw("SUM(COALESCE(sri.return_amount, sri.subtotal, 0)) as return_total"),
-                DB::raw("SUM(sri.quantity) as return_qty")
-            )
-            ->groupBy('sr.invoice_no', 'sr.status')
-            ->get();
-
-        // Preserve the existing LOCAL return behavior, but ONLINE may subtract only
-        // valid Completed returns from its authoritative invoice amount.
-        $returnMap = [];
-        $returnQtyMap = [];
-        $onlineReturnMap = [];
-        $onlineReturnQtyMap = [];
-        foreach ($rawReturnRows as $row) {
-            $rawInvoice = (string) ($row->invoice_no ?? '');
-            $total = (float) ($row->return_total ?? 0);
-            if ($rawInvoice === '' || $total <= 0) continue;
-            $qty = (int) ($row->return_qty ?? 0);
-            $isCompletedReturn = strtoupper(trim((string) ($row->status ?? ''))) === 'COMPLETED';
-
-            $keys = [];
-            $keys[] = $normalizeInvKey($rawInvoice);
-
-            foreach (preg_split('/[,\s\/]+/', $rawInvoice) as $token) {
-                $token = trim((string) $token);
-                if ($token === '') continue;
-                $keys[] = $normalizeInvKey($token);
-            }
-
-            if (preg_match_all('/SN-\d+/i', $rawInvoice, $m) && !empty($m[0])) {
-                foreach ($m[0] as $sn) {
-                    $sn = trim((string) $sn);
-                    if ($sn === '') continue;
-                    $keys[] = $normalizeInvKey($sn);
-                }
-            }
-
-            $keys = array_values(array_unique(array_filter($keys, fn ($k) => $k !== '')));
-            foreach ($keys as $k) {
-                $returnMap[$k] = (float) ($returnMap[$k] ?? 0) + $total;
-                $returnQtyMap[$k] = (int) ($returnQtyMap[$k] ?? 0) + $qty;
-
-                if ($isCompletedReturn) {
-                    $onlineReturnMap[$k] = (float) ($onlineReturnMap[$k] ?? 0) + $total;
-                    $onlineReturnQtyMap[$k] = (int) ($onlineReturnQtyMap[$k] ?? 0) + $qty;
-                }
-            }
-        }
-
-        // W68_PAYMENTS_PAGE_FIRST_15_20260909
-        // Resolve only the 15 active payors needed for the requested page before
-        // loading full invoice/report details. This prevents one Payments request
-        // from decoding every Online Report and every historical invoice first.
-        $page = max((int) request()->query('page', 1), 1);
-        $perPage = 15;
-        $today = now()->startOfDay();
-        $shopeePaymentCustomerIds = [1029, 1433];
-        $normalizePaymentCustomerId = static fn ($id) => in_array((int) $id, $shopeePaymentCustomerIds, true)
-            ? 1029
-            : (int) $id;
-
-        $parsePaymentInvoiceValues = static function ($value): array {
-            if (is_array($value)) {
-                return array_values(array_filter(array_map(
-                    static fn ($invoice) => trim((string) $invoice),
-                    $value
-                ), static fn ($invoice) => $invoice !== ''));
-            }
-
-            $raw = trim((string) ($value ?? ''));
-            if ($raw === '') return [];
-            $decoded = json_decode($raw, true);
-            if (is_array($decoded)) {
-                return array_values(array_filter(array_map(
-                    static fn ($invoice) => trim((string) $invoice),
-                    $decoded
-                ), static fn ($invoice) => $invoice !== ''));
-            }
-
-            return array_values(array_filter(array_map(
-                static fn ($invoice) => trim((string) $invoice),
-                explode(',', $raw)
-            ), static fn ($invoice) => $invoice !== ''));
-        };
-
-        $returnAmountFor = static function (array $keys, array $map) use ($normalizeInvKey): float {
-            $normalized = collect($keys)
-                ->flatMap(function ($value) use ($normalizeInvKey) {
-                    $raw = trim((string) $value);
-                    if ($raw === '') return [];
-                    $tokens = preg_split('/[,\s\/]+/', $raw) ?: [];
-                    $tokens[] = $raw;
-                    if (preg_match_all('/SN-\d+/i', $raw, $m) && !empty($m[0])) {
-                        $tokens = array_merge($tokens, $m[0]);
-                    }
-                    return $tokens;
-                })
-                ->map(fn ($value) => $normalizeInvKey($value))
-                ->filter()
-                ->unique();
-
-            return (float) $normalized->sum(fn ($key) => (float) ($map[$key] ?? 0));
-        };
-
-        $activeCandidatePayors = [];
-        $registerCandidate = static function ($customerId, $customerName, $effectiveDate) use (&$activeCandidatePayors, $normalizePaymentCustomerId) {
-            $customerId = $normalizePaymentCustomerId($customerId);
-            if ($customerId <= 0) return;
-
-            $name = trim((string) $customerName);
-            if ($customerId === 1029 && $name === '') $name = 'SHOPEE ONLINE BUYERS';
-            if ($customerId === 1029 && stripos($name, 'shop') !== false) $name = 'SHOPEE ONLINE BUYERS';
-
-            $date = null;
-            if ($effectiveDate) {
-                try { $date = \Carbon\Carbon::parse($effectiveDate); } catch (\Throwable $ignored) {}
-            }
-
-            if (!isset($activeCandidatePayors[$customerId])) {
-                $activeCandidatePayors[$customerId] = [
-                    'customer_id' => $customerId,
-                    'name' => $name,
-                    'oldest_date' => $date,
-                ];
-                return;
-            }
-
-            if ($activeCandidatePayors[$customerId]['name'] === '' && $name !== '') {
-                $activeCandidatePayors[$customerId]['name'] = $name;
-            }
-            $oldest = $activeCandidatePayors[$customerId]['oldest_date'];
-            if ($date && (!$oldest || $date->lt($oldest))) {
-                $activeCandidatePayors[$customerId]['oldest_date'] = $date;
-            }
-        };
-
-        // LOCAL Sales Orders: read only the columns needed to decide whether a
-        // customer can appear in the active list. Full rows are loaded later for
-        // the selected 15 customers only.
-        $candidateSalesOrders = DB::connection('sales')->table('sales_orders as so')
-            ->leftJoin('sales_notes as sn', 'sn.id', '=', 'so.sales_note_id')
-            ->where('so.order_number', 'NOT LIKE', 'ONL-%')
-            ->where(function ($query) {
-                $query->whereIn('so.status', ['Closed', 'Confirmed'])
-                    ->orWhere('sn.status', 'Closed');
-            })
-            ->whereNotNull('so.customer_id')
-            ->get([
-                'so.id as source_id',
-                'so.order_number as po_no',
-                'sn.sales_number as sales_note_no',
-                'sn.net_total as sales_note_amount',
-                'sn.order_date',
-                DB::raw("COALESCE(NULLIF(so.invoice_numbers, ''), so.order_number) as invoice_no"),
-                'so.customer_id',
-                'so.customer_name',
-                'so.total_amount as amount',
-                'so.created_at',
-                'so.updated_at',
-                'so.waybill_date',
-            ]);
-
-        foreach ($candidateSalesOrders as $doc) {
-            $paidRow = $paidRows->get('sales_order:' . $doc->source_id);
-            $paid = (float) ($paidRow->paid_total ?? 0);
-            $recordedAdjustment = (float) ($paidRow->adjustment_total ?? 0);
-            $amount = (float) ($doc->amount ?? 0);
-            if ($amount <= 0) continue;
-
-            $returned = $returnAmountFor([
-                $doc->invoice_no ?? '',
-                $doc->po_no ?? '',
-                $doc->sales_note_no ?? '',
-            ], $returnMap);
-            $salesNoteAmount = (float) ($doc->sales_note_amount ?? 0);
-            $effectiveAdjustment = max($returned, $recordedAdjustment);
-            $remainingReturnAdjustment = min(max($returned - $recordedAdjustment, 0), max($amount - $paid, 0));
-            $autoSettledByReturn = $returned > 0 && (
-                $returned >= $amount
-                || ($salesNoteAmount > 0 && $returned >= $salesNoteAmount)
-                || $paid >= ($amount / 2)
-            );
-            $due = $autoSettledByReturn ? 0 : max($amount - $paid - $effectiveAdjustment, 0);
-            if ($due <= 0 && $remainingReturnAdjustment <= 0) continue;
-
-            $dateCandidates = collect([
-                $doc->order_date ?? null,
-                $doc->waybill_date ?? null,
-                $doc->created_at ?? null,
-                $doc->updated_at ?? null,
-            ])->filter();
-            $effectiveDate = $dateCandidates->isNotEmpty()
-                ? $dateCandidates->map(fn ($value) => \Carbon\Carbon::parse($value))->sort()->first()
-                : null;
-
-            $registerCandidate($doc->customer_id, $doc->customer_name, $effectiveDate);
-        }
-        unset($candidateSalesOrders);
-
-        $candidateConsignments = DB::connection('sales')->table('consignment_invoices')
-            ->whereNotIn('status', ['Cancelled', 'Void'])
-            ->whereNotNull('customer_id')
-            ->get([
-                'id as source_id',
-                'invoice_number as invoice_no',
-                'customer_id',
-                'customer_name',
-                'total_amount as amount',
-                'created_at',
-                'updated_at',
-            ]);
-
-        foreach ($candidateConsignments as $doc) {
-            $paidRow = $paidRows->get('consignment_invoice:' . $doc->source_id);
-            $paid = (float) ($paidRow->paid_total ?? 0);
-            $recordedAdjustment = (float) ($paidRow->adjustment_total ?? 0);
-            $amount = (float) ($doc->amount ?? 0);
-            if ($amount <= 0) continue;
-            $returned = $returnAmountFor([$doc->invoice_no ?? ''], $returnMap);
-            $effectiveAdjustment = max($returned, $recordedAdjustment);
-            $remainingReturnAdjustment = min(max($returned - $recordedAdjustment, 0), max($amount - $paid, 0));
-            $due = max($amount - $paid - $effectiveAdjustment, 0);
-            if ($due <= 0 && $remainingReturnAdjustment <= 0) continue;
-            $effectiveDate = $doc->created_at ?? $doc->updated_at ?? null;
-            $registerCandidate($doc->customer_id, $doc->customer_name, $effectiveDate);
-        }
-        unset($candidateConsignments);
-
-        // Modern ONLINE rows can be classified from finalized ONL Sales Orders
-        // without decoding every Online Report snapshot.
-        //
-        // W68_PAYMENTS_ONLINE_ACTIVE_CANDIDATE_COVERAGE_FIX_20260917
-        //
-        // IMPORTANT:
-        // A report can contain several Online invoices/customers. Do not consider
-        // an entire report resolved merely because one finalized ONL order exists.
-        // Track coverage per invoice instead. Reports with uncovered invoices are
-        // inspected through notes_data below.
-        //
-        // This changes candidate discovery only. The existing authoritative
-        // Payments resolver still calculates the actual balance/due afterwards.
-        $normalizeCandidateInvoice = static fn ($value) =>
-            strtoupper((string) preg_replace('/\s+/', '', trim((string) $value)));
-
-        $modernOnlineInvoiceCoverage = [];
-
-        $candidateOnlineOrders = DB::connection('sales')->table('sales_orders')
-            ->where('order_number', 'LIKE', 'ONL-%')
-            ->whereIn('status', ['Confirmed', 'Closed'])
-            ->whereNotNull('customer_id')
-            ->get([
-                'order_number',
-                'customer_id',
-                'customer_name',
-                'invoice_numbers',
-                'total_amount',
-                'created_at',
-                'updated_at',
-            ]);
-
-        foreach ($candidateOnlineOrders as $order) {
-            if (!preg_match('/^ONL-(\d+)-(\d+)/', (string) $order->order_number, $m)) {
-                continue;
-            }
-
-            $reportId = (int) $m[1];
-
-            $invoiceValues = array_values(array_filter(
-                $parsePaymentInvoiceValues($order->invoice_numbers ?? null),
-                static fn ($value) => trim((string) $value) !== ''
-            ));
-
-            // Mark EVERY invoice represented by this authoritative ONL order.
-            // Previously only the first invoice was examined and the complete
-            // report was then excluded from Online Report fallback processing.
-            foreach ($invoiceValues as $invoiceValue) {
-                $normalizedInvoice = $normalizeCandidateInvoice($invoiceValue);
-
-                if ($normalizedInvoice !== '') {
-                    if (!isset($modernOnlineInvoiceCoverage[$reportId])) {
-                        $modernOnlineInvoiceCoverage[$reportId] = [];
-                    }
-
-                    $modernOnlineInvoiceCoverage[$reportId][$normalizedInvoice] = true;
-                }
-            }
-
-            $amount = (float) ($order->total_amount ?? 0);
-
-            // If invoice_numbers is missing/damaged, keep the customer eligible
-            // for the candidate pass. The normal Payments resolver will decide
-            // the real balance using Online Report/Ledger fallback afterward.
-            $isActionable = $amount <= 0 || empty($invoiceValues);
-
-            if (!$isActionable) {
-                $paid = 0.0;
-                $recordedAdjustment = 0.0;
-
-                foreach ($invoiceValues as $invoiceValue) {
-                    $invoiceNo = trim((string) $invoiceValue);
-
-                    if ($invoiceNo === '') {
-                        continue;
-                    }
-
-                    $paidRow = $onlinePaidRows->get(
-                        'online_report:' . $reportId . ':' . $invoiceNo
-                    );
-
-                    $paid += (float) ($paidRow->paid_total ?? 0);
-                    $recordedAdjustment += (float) ($paidRow->adjustment_total ?? 0);
-                }
-
-                $returned = $returnAmountFor(
-                    $invoiceValues,
-                    $onlineReturnMap
-                );
-
-                $due = max($amount - $paid - $returned, 0);
-                $remainingReturnAdjustment = min(
-                    max($returned - $recordedAdjustment, 0),
-                    max($amount - $paid, 0)
-                );
-
-                // W68_PAYMENTS_ONLINE_RETURN_BEFORE_PAYMENT_20261015
-                // A completed return can reduce an online invoice due to zero BEFORE
-                // accounting records that return adjustment. Keep the invoice/payor
-                // actionable until that adjustment has actually been processed.
-                $isActionable = $due > 0 || $remainingReturnAdjustment > 0;
-            }
-
-            if ($isActionable) {
-                $registerCandidate(
-                    $order->customer_id,
-                    $order->customer_name,
-                    $order->created_at ?? $order->updated_at ?? null
-                );
-            }
-        }
-
-        unset($candidateOnlineOrders);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Online Report fallback only for uncovered invoices
-        |--------------------------------------------------------------------------
-        |
-        | First read the small Online Report headers. If every invoice in that
-        | report is already represented by a finalized ONL Sales Order, there is
-        | no reason to decode notes_data.
-        |
-        | If even one invoice is NOT covered, decode that report so Shopee,
-        | Lazada, TikTok and all other Online customers remain discoverable.
-        |
-        */
-
-        $onlineReportHeaders = DB::connection('sales')->table('online_reports')
-            ->whereIn('status', ['generated', 'migrated'])
-            ->get([
-                'id',
-                'invoice_numbers',
-            ]);
-
-        $fallbackOnlineReportIds = [];
-
-        foreach ($onlineReportHeaders as $reportHeader) {
-            $reportId = (int) $reportHeader->id;
-
-            $reportInvoices = array_values(array_filter(
-                $parsePaymentInvoiceValues(
-                    $reportHeader->invoice_numbers ?? null
-                ),
-                static fn ($value) => trim((string) $value) !== ''
-            ));
-
-            // Empty/malformed report invoice lists must still get snapshot
-            // inspection; otherwise historical Online customers disappear.
-            $needsFallback = empty($reportInvoices);
-
-            if (!$needsFallback) {
-                $coverage = $modernOnlineInvoiceCoverage[$reportId] ?? [];
-
-                foreach ($reportInvoices as $invoiceValue) {
-                    $normalizedInvoice =
-                        $normalizeCandidateInvoice($invoiceValue);
-
-                    if (
-                        $normalizedInvoice === ''
-                        || !isset($coverage[$normalizedInvoice])
-                    ) {
-                        $needsFallback = true;
-                        break;
-                    }
-                }
-            }
-
-            if ($needsFallback) {
-                $fallbackOnlineReportIds[] = $reportId;
-            }
-        }
-
-        unset($onlineReportHeaders);
-
-        $legacyReports = collect();
-
-        if (!empty($fallbackOnlineReportIds)) {
-            $legacyReports = DB::connection('sales')
-                ->table('online_reports')
-                ->whereIn('status', ['generated', 'migrated'])
-                ->whereIn('id', $fallbackOnlineReportIds)
-                ->get([
-                    'id',
-                    'invoice_numbers',
-                    'notes_data',
-                    'created_at',
-                    'updated_at',
-                ]);
-        }
-
-        foreach ($legacyReports as $report) {
-            $invoiceValues = $parsePaymentInvoiceValues(
-                $report->invoice_numbers ?? null
-            );
-
-            $notes = json_decode(
-                (string) ($report->notes_data ?? '[]'),
-                true
-            );
-
-            if (!is_array($notes)) {
-                $notes = [];
-            }
-
-            foreach ($notes as $index => $note) {
-                if (!is_array($note)) {
-                    continue;
-                }
-
-                $customerId = (int) ($note['customer_id'] ?? 0);
-
-                if ($customerId <= 0) {
-                    continue;
-                }
-
-                $invoiceNo = trim((string) (
-                    $note['invoice_no']
-                    ?? $note['invoice_number']
-                    ?? ($invoiceValues[$index] ?? '')
-                ));
-
-                // If this exact invoice has already been authoritatively handled
-                // by its finalized ONL Sales Order, do not duplicate its candidate
-                // calculation. Other invoices in the SAME report still continue.
-                $normalizedInvoice =
-                    $normalizeCandidateInvoice($invoiceNo);
-
-                $coverage =
-                    $modernOnlineInvoiceCoverage[(int) $report->id] ?? [];
-
-                if (
-                    $normalizedInvoice !== ''
-                    && isset($coverage[$normalizedInvoice])
-                ) {
-                    continue;
-                }
-
-                $amount = (float) ($note['net_total'] ?? 0);
-
-                if (
-                    $amount <= 0
-                    && isset($note['items'])
-                    && is_array($note['items'])
-                ) {
-                    $amount = (float) collect($note['items'])
-                        ->sum(function ($item) {
-                            return is_array($item)
-                                ? (float) ($item['subtotal'] ?? 0)
-                                : 0;
-                        });
-                }
-
-                // Missing invoice no/amount must remain eligible for the
-                // authoritative full resolver. Candidate discovery must not
-                // incorrectly delete an Online customer from Active Accounts.
-                $isActionable =
-                    $amount <= 0 || $invoiceNo === '';
-
-                if (!$isActionable) {
-                    $paidRow = $onlinePaidRows->get(
-                        'online_report:'
-                        . (int) $report->id
-                        . ':'
-                        . $invoiceNo
-                    );
-
-                    $paid = (float) ($paidRow->paid_total ?? 0);
-                    $recordedAdjustment = (float) ($paidRow->adjustment_total ?? 0);
-
-                    $returned = $returnAmountFor(
-                        [$invoiceNo],
-                        $onlineReturnMap
-                    );
-
-                    $due = max($amount - $paid - $returned, 0);
-                    $remainingReturnAdjustment = min(
-                        max($returned - $recordedAdjustment, 0),
-                        max($amount - $paid, 0)
-                    );
-
-                    // Same rule as finalized ONL orders: a pre-payment return is
-                    // still actionable even when it temporarily makes due = 0.
-                    $isActionable = $due > 0 || $remainingReturnAdjustment > 0;
-                }
-
-                if ($isActionable) {
-                    $customerName = trim((string) (
-                        ($note['customer_name'] ?? '')
-                        ?: ($note['customer'] ?? '')
-                    ));
-
-                    $registerCandidate(
-                        $customerId,
-                        $customerName,
-                        $report->created_at
-                            ?? $report->updated_at
-                            ?? null
-                    );
-                }
-            }
-        }
-
-        unset(
-            $legacyReports,
-            $fallbackOnlineReportIds,
-            $modernOnlineInvoiceCoverage
-        );
-
-        // Fill missing names from Masterlist without requiring every Online-only
-        // buyer to have a Masterlist row.
-        $candidateIds = array_keys($activeCandidatePayors);
-        if (!empty($candidateIds)) {
-            $masterNames = DB::connection('masterlist')->table('customers')
-                ->whereIn('id', $candidateIds)
-                ->pluck('name', 'id');
-            foreach ($activeCandidatePayors as $candidateId => &$candidate) {
-                if (trim((string) $candidate['name']) === '') {
-                    $candidate['name'] = trim((string) ($masterNames[$candidateId] ?? '')) ?: ('Customer #' . $candidateId);
-                }
-            }
-            unset($candidate);
-        }
-
-        $activeCandidatePayors = collect($activeCandidatePayors)
-            ->sortBy(fn ($row) => mb_strtolower((string) ($row['name'] ?? '')))
-            ->values();
-
-        // W68_PAYMENTS_ACTIVE_PAYOR_GLOBAL_SEARCH_FIX_20260917
-        //
-        // Search the COMPLETE Active Payments Payor collection before
-        // pagination. This allows a Payor located on page 2, 5, 10, etc.
-        // to be returned even while the browser is currently on page 1.
-        $activePayorSearch = mb_strtolower(
-            trim((string) request()->query('search', ''))
-        );
-
-        if ($activePayorSearch !== '') {
-            $activeCandidatePayors = $activeCandidatePayors
-                ->filter(function ($row) use ($activePayorSearch) {
-                    $payorName = mb_strtolower(
-                        trim((string) ($row['name'] ?? ''))
-                    );
-
-                    return $payorName !== ''
-                        && mb_strpos($payorName, $activePayorSearch) !== false;
-                })
-                ->values();
-        }
-
-        $total = $activeCandidatePayors->count();
-        $lastPage = max((int) ceil($total / $perPage), 1);
-        $page = min($page, $lastPage);
-        $pageCustomerIds = $activeCandidatePayors
-            ->slice(($page - 1) * $perPage, $perPage)
-            ->pluck('customer_id')
-            ->map(fn ($id) => (int) $id)
-            ->values()
-            ->all();
-
-        // Expand read aliases only for source-table filtering. Output remains the
-        // same Payments read identity as before.
-        $sourceCustomerIds = $pageCustomerIds;
-        if (in_array(1029, $sourceCustomerIds, true)) $sourceCustomerIds[] = 1433;
-        if (in_array(1433, $sourceCustomerIds, true)) $sourceCustomerIds[] = 1029;
-        $sourceCustomerIds = array_values(array_unique($sourceCustomerIds));
-
-        $agingStats = ['30' => 0, '60' => 0, '90' => 0, '120' => 0, '150' => 0];
-        foreach ($activeCandidatePayors as $candidate) {
-            $oldest = $candidate['oldest_date'] ?? null;
-            $ageDays = $oldest ? $oldest->copy()->startOfDay()->diffInDays($today) : 0;
-            $bucket = match (true) {
-                $ageDays <= 31 => '30',
-                $ageDays <= 61 => '60',
-                $ageDays <= 91 => '90',
-                $ageDays <= 121 => '120',
-                default => '150',
-            };
-            $agingStats[$bucket]++;
-        }
-
-        $salesOrders = DB::connection('sales')->table('sales_orders as so')
-            ->leftJoin('sales_notes as sn', 'sn.id', '=', 'so.sales_note_id')
-            ->where('so.order_number', 'NOT LIKE', 'ONL-%')
-            ->where(function ($query) {
-                $query->whereIn('so.status', ['Closed', 'Confirmed'])
-                    ->orWhere('sn.status', 'Closed');
-            })
-            ->whereIn('so.customer_id', $sourceCustomerIds)
-            ->select(
-                DB::raw("'sales_order' as source_type"),
-                'so.id as source_id',
-                'so.order_number as po_no',
-                'sn.sales_number as sales_note_no',
-                'sn.net_total as sales_note_amount',
-                'sn.order_date',
-                DB::raw("COALESCE(NULLIF(so.invoice_numbers, ''), so.order_number) as invoice_no"),
-                'so.customer_id',
-                'so.customer_name',
-                'so.total_amount as amount',
-                'so.status',
-                'so.created_at',
-                'so.updated_at',
-                'so.waybill_date'
-            )
-            ->get();
-
-        $consignmentInvoices = DB::connection('sales')->table('consignment_invoices')
-            ->whereNotIn('status', ['Cancelled', 'Void'])
-            ->whereIn('customer_id', $sourceCustomerIds)
-            ->select(
-                DB::raw("'consignment_invoice' as source_type"),
-                'id as source_id',
-                DB::raw('invoice_number as po_no'),
-                'invoice_number as invoice_no',
-                'customer_id',
-                'customer_name',
-                'total_amount as amount',
-                'status',
-                'created_at',
-                'updated_at',
-                DB::raw('NULL as order_date'),
-                DB::raw('NULL as waybill_date')
-            )
-            ->get();
-
-        $onlineInvoices = collect(hatdogBuildPaymentOnlineInvoices($pageCustomerIds));
-
-        $documents = $salesOrders->concat($consignmentInvoices)->concat($onlineInvoices)
-            ->filter(fn ($doc) => $doc->customer_id && (float) $doc->amount > 0)
-            ->map(function ($doc) use ($paidRows, $onlinePaidRows, $returnMap, $returnQtyMap, $onlineReturnMap, $onlineReturnQtyMap, $normalizeInvKey) {
-                $isOnline = $doc->source_type === 'online_report';
-                $paidKey = $isOnline
-                    ? $doc->source_type . ':' . $doc->source_id . ':' . $doc->invoice_no
-                    : $doc->source_type . ':' . $doc->source_id;
-                $paidRow = $isOnline ? $onlinePaidRows->get($paidKey) : $paidRows->get($paidKey);
-                $paid = (float) ($paidRow->paid_total ?? 0);
-                $recordedAdjustment = (float) ($paidRow->adjustment_total ?? 0);
-                $latestPayment = $paidRow->latest_payment_at ?? null;
-                $amount = (float) $doc->amount;
-
-                $invoiceList = collect(explode(',', (string) ($doc->invoice_no ?? '')))
-                    ->map(fn ($v) => $normalizeInvKey($v))
-                    ->filter(fn ($v) => $v !== '')
-                    ->merge([$normalizeInvKey($doc->po_no ?? '')])
-                    ->merge([$normalizeInvKey($doc->sales_note_no ?? '')])
-                    ->unique()
-                    ->values();
-                $activeReturnMap = $isOnline ? $onlineReturnMap : $returnMap;
-                $activeReturnQtyMap = $isOnline ? $onlineReturnQtyMap : $returnQtyMap;
-                $returned = (float) $invoiceList->sum(function ($inv) use ($activeReturnMap) {
-                    return (float) ($activeReturnMap[$inv] ?? 0);
-                });
-                $returnedQty = (int) $invoiceList->sum(function ($inv) use ($activeReturnQtyMap) {
-                    return (int) ($activeReturnQtyMap[$inv] ?? 0);
-                });
-                $salesNoteAmount = (float) ($doc->sales_note_amount ?? 0);
-                $effectiveAdjustment = max($returned, $recordedAdjustment);
-                $remainingReturnAdjustment = min(max($returned - $recordedAdjustment, 0), max($amount - $paid, 0));
-                $autoSettledByReturn = $returned > 0 && (
-                    $returned >= $amount
-                    || ($salesNoteAmount > 0 && $returned >= $salesNoteAmount)
-                    || $paid >= ($amount / 2)
-                );
-                $documentDateCandidates = collect([
-                    $doc->order_date ?? null,
-                    $doc->waybill_date ?? null,
-                    $doc->created_at ?? null,
-                    $doc->updated_at ?? null,
-                ])->filter();
-                $effectiveDate = $documentDateCandidates->isNotEmpty()
-                    ? $documentDateCandidates->map(fn ($value) => \Carbon\Carbon::parse($value))->sort()->first()
-                    : null;
-
-                $doc->paid_amount = $paid;
-                $doc->recorded_adjustment = $recordedAdjustment;
-                $doc->return_amount = $returned;
-                $doc->return_qty = $returnedQty;
-                $doc->remaining_return_adjustment = $remainingReturnAdjustment;
-                // ONLINE active-invoice rule is exact: authoritative amount - real paid - valid returns.
-                // Keep the existing LOCAL/consignment settlement behavior unchanged.
-                $doc->due_amount = $isOnline
-                    ? max($amount - $paid - $returned, 0)
-                    : ($autoSettledByReturn ? 0 : max($amount - $paid - $effectiveAdjustment, 0));
-                $doc->latest_payment_at = $latestPayment;
-                $doc->effective_date = $effectiveDate?->copy();
-                return $doc;
-            });
-
-        $customerTermsMap = DB::connection('masterlist')->table('customers')
-            ->whereIn('id', $documents->pluck('customer_id')->filter()->unique()->values())
-            ->pluck('terms', 'id');
-
-        $unpaidDocuments = $documents->filter(fn ($doc) => $doc->due_amount > 0);
-
-        $payors = $documents
-            ->groupBy('customer_id')
-            ->map(function ($docs) use ($customerTermsMap, $today) {
-                $unpaidDocs = $docs->filter(fn ($doc) => $doc->due_amount > 0);
-                $actionableDocs = $docs->filter(function ($doc) {
-                    return $doc->due_amount > 0
-                        || (float) ($doc->remaining_return_adjustment ?? 0) > 0;
-                });
-                if ($actionableDocs->isEmpty()) {
-                    return null;
-                }
-
-                $first = $docs->first();
-                $latest = $actionableDocs->sortByDesc(fn ($doc) => $doc->effective_date?->timestamp ?? 0)->first();
-                $partialDocs = $docs->filter(fn ($doc) => $doc->paid_amount > 0 && $doc->due_amount > 0);
-                $paidDocs = $docs->filter(fn ($doc) => $doc->paid_amount > 0 && $doc->due_amount <= 0);
-                $todayString = now()->toDateString();
-                $partialToday = $partialDocs->filter(fn ($doc) => $doc->latest_payment_at && \Carbon\Carbon::parse($doc->latest_payment_at)->toDateString() === $todayString);
-                $paidToday = $paidDocs->filter(fn ($doc) => $doc->latest_payment_at && \Carbon\Carbon::parse($doc->latest_payment_at)->toDateString() === $todayString);
-                $latestPartialPayment = $partialDocs->pluck('latest_payment_at')->filter()->sortDesc()->first();
-                $latestPaidPayment = $paidDocs->pluck('latest_payment_at')->filter()->sortDesc()->first();
-                $termsValue = $customerTermsMap->get($first->customer_id);
-                $termsDays = is_numeric($termsValue) ? max((int) $termsValue, 0) : null;
-                $overdueDocs = $unpaidDocs->filter(function ($doc) use ($termsDays, $today) {
-                    if ($termsDays === null || empty($doc->effective_date)) {
-                        return false;
-                    }
-
-                    $ageDays = $doc->effective_date->copy()->startOfDay()->diffInDays($today);
-                    return $ageDays > $termsDays;
-                });
-                $oldestOverdue = $overdueDocs->sortBy(fn ($doc) => $doc->effective_date?->timestamp ?? PHP_INT_MAX)->first();
-                $oldestOverdueAgeDays = ($oldestOverdue && $oldestOverdue->effective_date)
-                    ? $oldestOverdue->effective_date->copy()->startOfDay()->diffInDays($today)
-                    : null;
-
-                return [
-                    'customer_id' => $first->customer_id,
-                    'name' => $first->customer_name,
-                    'po_numbers' => $actionableDocs->pluck('po_no')->filter()->unique()->values()->all(),
-                    'invoice_count' => $docs->count(),
-                    'partial_count' => $partialDocs->count(),
-                    'partial_new_count' => $partialToday->count(),
-                    'partial_latest_date' => $latestPartialPayment ? \Carbon\Carbon::parse($latestPartialPayment)->format('Y-m-d') : null,
-                    'paid_count' => $paidDocs->count(),
-                    'paid_new_count' => $paidToday->count(),
-                    'paid_latest_date' => $latestPaidPayment ? \Carbon\Carbon::parse($latestPaidPayment)->format('Y-m-d') : null,
-                    'total_due' => $unpaidDocs->sum('due_amount'),
-                    'latest_date' => $latest?->effective_date?->format('Y/m/d'),
-                    'terms_days' => $termsDays,
-                    'has_overdue' => $overdueDocs->isNotEmpty(),
-                    'overdue_invoice_count' => $overdueDocs->count(),
-                    'oldest_overdue_days' => $oldestOverdueAgeDays,
-                    'oldest_overdue_by_days' => ($termsDays !== null && $oldestOverdueAgeDays !== null)
-                        ? max($oldestOverdueAgeDays - $termsDays, 0)
-                        : null,
-                ];
-            })
-            ->filter()
-            ->sortBy('name')
-            ->values();
-
-        // The expensive invoice/report work above was already restricted to
-        // this page's 15 active customer IDs. Do not paginate it a second time.
-        $pagedPayors = $payors->values();
-
-        return response()->json([
-            'success' => true,
-            'payors' => $pagedPayors,
-            'aging_stats' => $agingStats,
-            'page' => $page,
-            'per_page' => $perPage,
-            'total' => $total,
-            'last_page' => $lastPage,
-        ]);
+        return response()->json(app(\App\Services\PaymentsReadService::class)->getActivePayorsData(request()));
     } catch (\Throwable $e) {
         Log::error('Payments data error: ' . $e->getMessage());
         return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
@@ -26522,281 +25260,7 @@ Route::get('/admin/payments/customer/{customerId}', function ($customerId) {
     if (!$user) return response()->json(['error' => 'Unauthorized'], 403);
 
     try {
-        $customer = DB::connection('masterlist')->table('customers')->where('id', $customerId)->first();
-        if (!$customer) {
-            $customer = DB::connection('sales')->table('sales_orders')
-                ->where('customer_id', $customerId)
-                ->select('customer_id as id', 'customer_name as name')
-                ->first();
-        }
-        if (!$customer) {
-            // Online-only buyers (e.g. LAZADA/SHOPEE) have no masterlist/sales-order record.
-            $onlineBuyer = DB::connection('sales')->table('online_reports')
-                ->where(function ($q) use ($customerId) {
-                    $q->where('notes_data', 'LIKE', '%"customer_id":' . $customerId . ',%')
-                        ->orWhere('notes_data', 'LIKE', '%"customer_id":' . $customerId . '}%');
-                })
-                ->orderBy('created_at', 'desc')
-                ->first();
-            if ($onlineBuyer) {
-                $buyerNotes = json_decode($onlineBuyer->notes_data ?? '[]', true);
-                $buyerName = 'Online Buyer';
-                if (is_array($buyerNotes)) {
-                    foreach ($buyerNotes as $buyerNote) {
-                        if (is_array($buyerNote) && (int) ($buyerNote['customer_id'] ?? 0) === (int) $customerId) {
-                            $buyerName = (string) ($buyerNote['customer_name'] ?? 'Online Buyer');
-                            break;
-                        }
-                    }
-                }
-                $customer = (object) ['id' => (int) $customerId, 'name' => $buyerName];
-            }
-        }
-        if (!$customer) throw new \Exception('Customer not found.');
-
-        $banks = DB::connection('masterlist')->table('customer_bank_accounts')
-            ->where('customer_id', $customerId)
-            ->orderBy('id')
-            ->get();
-
-        $paidRows = DB::connection('accounting')->table('process_payment_invoices')
-            ->select('source_type', 'source_id', DB::raw('SUM(paid_amount) as paid_total'), DB::raw('SUM(adjustment) as adjustment_total'))
-            ->groupBy('source_type', 'source_id')
-            ->get()
-            ->keyBy(fn ($row) => $row->source_type . ':' . $row->source_id);
-
-        // Online payments are keyed per exact invoice number (one report can hold several invoices)
-        $onlinePaidRows = DB::connection('accounting')->table('process_payment_invoices')
-            ->select('source_type', 'source_id', 'invoice_no', DB::raw('SUM(paid_amount) as paid_total'), DB::raw('SUM(adjustment) as adjustment_total'))
-            ->where('source_type', 'online_report')
-            ->groupBy('source_type', 'source_id', 'invoice_no')
-            ->get()
-            ->keyBy(fn ($row) => $row->source_type . ':' . $row->source_id . ':' . $row->invoice_no);
-
-        $normalizeInvKey = static fn ($v) => strtoupper(preg_replace('/\s+/', '', trim((string) $v)));
-
-        $rawReturnRows = DB::connection('sales')->table('sales_returns as sr')
-            ->join('sales_return_items as sri', 'sri.sales_return_id', '=', 'sr.id')
-            ->whereNotNull('sr.invoice_no')
-            ->whereRaw("UPPER(TRIM(COALESCE(sr.status, ''))) NOT IN ('CANCELLED', 'VOID')")
-            ->select(
-                'sr.invoice_no',
-                'sr.status',
-                DB::raw("SUM(COALESCE(sri.return_amount, sri.subtotal, 0)) as return_total"),
-                DB::raw("SUM(sri.quantity) as return_qty")
-            )
-            ->groupBy('sr.invoice_no', 'sr.status')
-            ->get();
-
-        // Preserve the existing LOCAL return behavior, but ONLINE may subtract only
-        // valid Completed returns from its authoritative invoice amount.
-        $returnMap = [];
-        $returnQtyMap = [];
-        $onlineReturnMap = [];
-        $onlineReturnQtyMap = [];
-        foreach ($rawReturnRows as $row) {
-            $rawInvoice = (string) ($row->invoice_no ?? '');
-            $total = (float) ($row->return_total ?? 0);
-            if ($rawInvoice === '' || $total <= 0) continue;
-            $qty = (int) ($row->return_qty ?? 0);
-            $isCompletedReturn = strtoupper(trim((string) ($row->status ?? ''))) === 'COMPLETED';
-
-            $keys = [];
-            $keys[] = $normalizeInvKey($rawInvoice);
-
-            foreach (preg_split('/[,\s\/]+/', $rawInvoice) as $token) {
-                $token = trim((string) $token);
-                if ($token === '') continue;
-                $keys[] = $normalizeInvKey($token);
-            }
-
-            if (preg_match_all('/SN-\d+/i', $rawInvoice, $m) && !empty($m[0])) {
-                foreach ($m[0] as $sn) {
-                    $sn = trim((string) $sn);
-                    if ($sn === '') continue;
-                    $keys[] = $normalizeInvKey($sn);
-                }
-            }
-
-            $keys = array_values(array_unique(array_filter($keys, fn ($k) => $k !== '')));
-            foreach ($keys as $k) {
-                $returnMap[$k] = (float) ($returnMap[$k] ?? 0) + $total;
-                $returnQtyMap[$k] = (int) ($returnQtyMap[$k] ?? 0) + $qty;
-
-                if ($isCompletedReturn) {
-                    $onlineReturnMap[$k] = (float) ($onlineReturnMap[$k] ?? 0) + $total;
-                    $onlineReturnQtyMap[$k] = (int) ($onlineReturnQtyMap[$k] ?? 0) + $qty;
-                }
-            }
-        }
-
-        $salesOrders = DB::connection('sales')->table('sales_orders as so')
-            ->leftJoin('sales_notes as sn', 'sn.id', '=', 'so.sales_note_id')
-            ->where('so.customer_id', $customerId)
-            ->where('so.order_number', 'NOT LIKE', 'ONL-%')
-            ->where(function ($query) {
-                $query->whereIn('so.status', ['Closed', 'Confirmed'])
-                    ->orWhere('sn.status', 'Closed');
-            })
-            ->select(
-                DB::raw("'sales_order' as source_type"),
-                'so.id as source_id',
-                'so.order_number as po_no',
-                'sn.sales_number as sales_note_no',
-                'sn.net_total as sales_note_amount',
-                'sn.order_date',
-                DB::raw("COALESCE(NULLIF(so.invoice_numbers, ''), so.order_number) as invoice_no"),
-                'so.total_amount as amount',
-                'so.status',
-                'so.created_at',
-                'so.updated_at',
-                'so.waybill_date'
-            )
-            ->get();
-
-        $consignmentInvoices = DB::connection('sales')->table('consignment_invoices')
-            ->where('customer_id', $customerId)
-            ->whereNotIn('status', ['Cancelled', 'Void'])
-            ->select(
-                DB::raw("'consignment_invoice' as source_type"),
-                'id as source_id',
-                DB::raw('invoice_number as po_no'),
-                'invoice_number as invoice_no',
-                'total_amount as amount',
-                'status',
-                'created_at',
-                'updated_at',
-                DB::raw('NULL as order_date'),
-                DB::raw('NULL as waybill_date')
-            )
-            ->get();
-
-        $termsDays = is_numeric($customer->terms ?? null) ? max((int) $customer->terms, 0) : null;
-        $today = now()->startOfDay();
-
-        $onlineInvoices = hatdogBuildPaymentOnlineInvoices((int) $customerId);
-
-        $invoices = $salesOrders->concat($consignmentInvoices)->concat($onlineInvoices)
-            ->map(function ($doc) use ($paidRows, $onlinePaidRows, $returnMap, $returnQtyMap, $onlineReturnMap, $onlineReturnQtyMap, $normalizeInvKey, $termsDays, $today) {
-                $isOnline = $doc->source_type === 'online_report';
-                $paidKey = $isOnline
-                    ? $doc->source_type . ':' . $doc->source_id . ':' . $doc->invoice_no
-                    : $doc->source_type . ':' . $doc->source_id;
-                $settlementRow = $isOnline ? $onlinePaidRows->get($paidKey) : $paidRows->get($paidKey);
-                $paid = (float) ($settlementRow->paid_total ?? 0);
-                $recordedAdjustment = (float) ($settlementRow->adjustment_total ?? 0);
-                $amount = (float) $doc->amount;
-
-                $invoiceList = collect(explode(',', (string) ($doc->invoice_no ?? '')))
-                    ->map(fn ($v) => $normalizeInvKey($v))
-                    ->filter(fn ($v) => $v !== '')
-                    ->merge([$normalizeInvKey($doc->po_no ?? '')])
-                    ->merge([$normalizeInvKey($doc->sales_note_no ?? '')])
-                    ->unique()
-                    ->values();
-                $activeReturnMap = $isOnline ? $onlineReturnMap : $returnMap;
-                $activeReturnQtyMap = $isOnline ? $onlineReturnQtyMap : $returnQtyMap;
-                $returned = (float) $invoiceList->sum(function ($inv) use ($activeReturnMap) {
-                    return (float) ($activeReturnMap[$inv] ?? 0);
-                });
-                $returnedQty = (int) $invoiceList->sum(function ($inv) use ($activeReturnQtyMap) {
-                    return (int) ($activeReturnQtyMap[$inv] ?? 0);
-                });
-                $salesNoteAmount = (float) ($doc->sales_note_amount ?? 0);
-                $effectiveAdjustment = max($returned, $recordedAdjustment);
-                $remainingReturnAdjustment = min(max($returned - $recordedAdjustment, 0), max($amount - $paid, 0));
-                $autoSettledByReturn = $returned > 0 && (
-                    $returned >= $amount
-                    || ($salesNoteAmount > 0 && $returned >= $salesNoteAmount)
-                    || $paid >= ($amount / 2)
-                );
-                              $documentDateCandidates = collect([
-                    $doc->order_date ?? null,
-                    $doc->waybill_date ?? null,
-                    $doc->created_at ?? null,
-                    $doc->updated_at ?? null,
-                ])->filter();
-
-                // Keep aging calculation separate from the displayed Invoice Date.
-                $effectiveDate = $documentDateCandidates->isNotEmpty()
-                    ? $documentDateCandidates
-                        ->map(fn ($value) => \Carbon\Carbon::parse($value))
-                        ->sort()
-                        ->first()
-                    : null;
-
-                // Actual invoice creation date for every source. Online rows from
-                // hatdogBuildPaymentOnlineInvoices already use the finalized ONL Sales Order
-                // created_at (falling back to the Online Report only for legacy rows).
-                $invoiceDateValue = $doc->created_at ?? null;
-
-                $invoiceDate = $invoiceDateValue
-                    ? \Carbon\Carbon::parse($invoiceDateValue)
-                    : null;
-
-                $ageDays = $effectiveDate
-                    ? $effectiveDate->copy()->startOfDay()->diffInDays($today)
-                    : null;
-
-                $hasExceededTerms =
-                    $termsDays !== null
-                    && $ageDays !== null
-                    && $ageDays > $termsDays;
-
-                return [
-                    'source_type' => $doc->source_type,
-                    'source_id' => $doc->source_id,
-                    'po_no' => $doc->po_no,
-                    'invoice_no' => $doc->invoice_no,
-                    'amount' => $amount,
-                    'paid_to_date' => $paid,
-                    'returned_amount' => $returned,
-                    'returned_qty' => $returnedQty,
-                    'adjustment' => $remainingReturnAdjustment,
-                    'recorded_adjustment' => $recordedAdjustment,
-                    'due' => $isOnline
-                        ? max($amount - $paid - $returned, 0)
-                        : ($autoSettledByReturn
-                            ? 0
-                            : max($amount - $paid - $effectiveAdjustment, 0)),
-                    'status' => $doc->status,
-
-                    // What Process Payment displays.
-                    'date' => $invoiceDate?->format('Y-m-d'),
-                    'invoice_date' => $invoiceDate?->format('Y-m-d'),
-
-                    // Keep this for payment terms/aging.
-                    'aging_date' => $effectiveDate?->format('Y-m-d'),
-
-                    'terms_days' => $termsDays,
-                    'age_days' => $ageDays,
-                    'has_exceeded_terms' => $hasExceededTerms,
-                    'overdue_days' => $hasExceededTerms
-                        ? max($ageDays - $termsDays, 0)
-                        : 0,
-                ];
-            })
-            ->filter(function ($doc) {
-                // W68_PAYMENTS_ONLINE_RETURN_IN_PROCESS_MODAL_20261015
-                // Keep invoices that have no cash due but still have a return
-                // adjustment waiting to be recorded in Process Payment.
-                return (float) ($doc['due'] ?? 0) > 0
-                    || (float) ($doc['adjustment'] ?? 0) > 0;
-            })
-            ->values();
-
-        $maxNum = DB::connection('accounting')->table('process_payments')
-            ->max(DB::raw("CAST(SUBSTRING(payment_no, 5) AS UNSIGNED)"));
-        $paymentNo = 'PAY-' . str_pad(((int) $maxNum) + 1, 7, '0', STR_PAD_LEFT);
-
-        return response()->json([
-            'success' => true,
-            'payment_no' => $paymentNo,
-            'customer' => $customer,
-            'banks' => $banks,
-            'terms_days' => $termsDays,
-            'invoices' => $invoices,
-        ]);
+        return response()->json(app(\App\Services\PaymentsReadService::class)->getCustomerInvoicesData((int) $customerId));
     } catch (\Throwable $e) {
         Log::error('Payments customer error: ' . $e->getMessage());
         return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
@@ -27204,6 +25668,7 @@ $hatdogProcessPayment = function (Request $request) {
         ]);
 
         DB::connection('accounting')->commit();
+        \App\Services\PaymentsReadService::bumpCacheVersion();
         return response()->json(['success' => true, 'payment_id' => $paymentId]);
     } catch (\Throwable $e) {
         DB::connection('accounting')->rollBack();
@@ -28053,6 +26518,7 @@ Route::put('/admin/payments/history/{paymentId}', function (Request $request, in
         ]);
 
         DB::connection('accounting')->commit();
+        \App\Services\PaymentsReadService::bumpCacheVersion();
         return response()->json(['success' => true, 'payment_id' => $paymentId]);
     } catch (\Throwable $e) {
         DB::connection('accounting')->rollBack();
@@ -28108,6 +26574,7 @@ Route::delete('/admin/payments/history/{paymentId}', function (int $paymentId) u
         ]);
 
         DB::connection('accounting')->commit();
+        \App\Services\PaymentsReadService::bumpCacheVersion();
         return response()->json(['success' => true]);
     } catch (\Throwable $e) {
         DB::connection('accounting')->rollBack();
@@ -28138,6 +26605,7 @@ Route::post('/admin/payments/groups/store', function (Request $request) use ($ha
         if (!$result['success']) {
             return response()->json(['success' => false, 'message' => $result['message']], 422);
         }
+        \App\Services\PaymentsReadService::bumpCacheVersion();
         return response()->json([
             'success' => true,
             'group_id' => $result['group_id'],
@@ -28224,6 +26692,7 @@ Route::post('/admin/payments/groups/{groupId}/process', function (Request $reque
                 'payments_created' => $result['payments_created'] ?? 0,
             ], 422);
         }
+        \App\Services\PaymentsReadService::bumpCacheVersion();
         return response()->json([
             'success' => true,
             'payments_created' => $result['payments_created'],
@@ -28247,6 +26716,7 @@ Route::post('/admin/payments/groups/{groupId}/items', function (Request $request
         if (!$result['success']) {
             return response()->json(['success' => false, 'message' => $result['message']], 422);
         }
+        \App\Services\PaymentsReadService::bumpCacheVersion();
         return response()->json([
             'success' => true,
             'group_id' => $result['group_id'],

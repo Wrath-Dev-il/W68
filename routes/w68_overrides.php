@@ -661,201 +661,216 @@ $w68OverdueInvoiceNotifications = function (Request $request) {
             ], 403);
         }
 
-        $sales = DB::connection('sales');
-        $schema = $sales->getSchemaBuilder();
+        $payload = app(\App\Services\PaymentsReadService::class)->rememberOverdueNotifications('peso_navbar', 30, function () {
+            $sales = DB::connection('sales');
+            $schemaMeta = \Illuminate\Support\Facades\Cache::remember('w68_overdue_schema_meta_v1', now()->addHours(12), function () use ($sales) {
+                $schema = $sales->getSchemaBuilder();
+                $hasOrders = $schema->hasTable('sales_orders') && $schema->hasColumn('sales_orders', 'terms');
+                $dateColumn = 'created_at';
+                if ($hasOrders) {
+                    $dateColumn = $schema->hasColumn('sales_orders', 'order_date')
+                        ? 'order_date'
+                        : ($schema->hasColumn('sales_orders', 'date_issue') ? 'date_issue' : 'created_at');
+                }
+                return [
+                    'has_orders' => $hasOrders,
+                    'date_column' => $dateColumn,
+                    'has_returns' => $schema->hasTable('sales_returns') && $schema->hasTable('sales_return_items'),
+                ];
+            });
 
-        if (!$schema->hasTable('sales_orders') || !$schema->hasColumn('sales_orders', 'terms')) {
-            return response()->json([
-                'success' => true,
-                'overdue_invoices' => [],
-                'count' => 0,
-            ]);
-        }
+            if (!$schemaMeta['has_orders']) {
+                return [
+                    'success' => true,
+                    'overdue_invoices' => [],
+                    'count' => 0,
+                ];
+            }
 
-        $dateColumn = $schema->hasColumn('sales_orders', 'order_date')
-            ? 'order_date'
-            : ($schema->hasColumn('sales_orders', 'date_issue') ? 'date_issue' : 'created_at');
+            $dateColumn = $schemaMeta['date_column'];
+            $select = [
+                'id',
+                'order_number',
+                'customer_id',
+                'customer_name',
+                'invoice_numbers',
+                'terms',
+                'total_amount',
+                'status',
+                DB::raw($dateColumn . ' as invoice_date'),
+            ];
 
-        $select = [
-            'id',
-            'order_number',
-            'customer_id',
-            'customer_name',
-            'invoice_numbers',
-            'terms',
-            'total_amount',
-            'status',
-            DB::raw($dateColumn . ' as invoice_date'),
-        ];
+            $orders = $sales->table('sales_orders')
+                ->whereNotNull('invoice_numbers')
+                ->whereRaw("TRIM(COALESCE(invoice_numbers, '')) <> ''")
+                ->whereNotNull('terms')
+                ->where('terms', '>=', 0)
+                ->where('total_amount', '>', 0)
+                ->whereRaw("UPPER(TRIM(COALESCE(status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
+                ->select($select)
+                ->orderByDesc('id')
+                ->limit(5000)
+                ->get();
 
-        $orders = $sales->table('sales_orders')
-            ->whereNotNull('invoice_numbers')
-            ->whereRaw("TRIM(COALESCE(invoice_numbers, '')) <> ''")
-            ->whereNotNull('terms')
-            ->where('terms', '>=', 0)
-            ->where('total_amount', '>', 0)
-            ->whereRaw("UPPER(TRIM(COALESCE(status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
-            ->select($select)
-            ->orderByDesc('id')
-            ->limit(5000)
-            ->get();
+            if ($orders->isEmpty()) {
+                return [
+                    'success' => true,
+                    'overdue_invoices' => [],
+                    'count' => 0,
+                ];
+            }
 
-        if ($orders->isEmpty()) {
-            return response()->json([
-                'success' => true,
-                'overdue_invoices' => [],
-                'count' => 0,
-            ]);
-        }
+            $orderIds = $orders->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
 
-        $orderIds = $orders->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+            $paidByOrder = collect();
+            try {
+                $paidByOrder = DB::connection('accounting')
+                    ->table('process_payment_invoices as ppi')
+                    ->join('process_payments as pp', 'pp.id', '=', 'ppi.process_payment_id')
+                    ->where('ppi.source_type', 'sales_order')
+                    ->whereIn('ppi.source_id', $orderIds)
+                    ->whereRaw("UPPER(TRIM(COALESCE(pp.status, 'POSTED'))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
+                    ->groupBy('ppi.source_id')
+                    ->selectRaw('ppi.source_id, SUM(COALESCE(ppi.paid_amount, 0)) as paid_total')
+                    ->pluck('paid_total', 'source_id');
+            } catch (\Throwable $paymentError) {
+                Log::warning('Overdue invoice notification could not read payment totals.', [
+                    'message' => $paymentError->getMessage(),
+                ]);
+            }
 
-        $paidByOrder = collect();
-        try {
-            $paidByOrder = DB::connection('accounting')
-                ->table('process_payment_invoices as ppi')
-                ->join('process_payments as pp', 'pp.id', '=', 'ppi.process_payment_id')
-                ->where('ppi.source_type', 'sales_order')
-                ->whereIn('ppi.source_id', $orderIds)
-                ->whereRaw("UPPER(TRIM(COALESCE(pp.status, 'POSTED'))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
-                ->groupBy('ppi.source_id')
-                ->selectRaw('ppi.source_id, SUM(COALESCE(ppi.paid_amount, 0)) as paid_total')
-                ->pluck('paid_total', 'source_id');
-        } catch (\Throwable $paymentError) {
-            Log::warning('Overdue invoice notification could not read payment totals.', [
-                'message' => $paymentError->getMessage(),
-            ]);
-        }
+            // Sales returns reduce the collectible balance. This keeps the peso
+            // notification aligned with Payments so a fully returned invoice is not
+            // reported as overdue simply because it has no cash payment.
+            $returnByInvoice = collect();
+            try {
+                if ($schemaMeta['has_returns']) {
+                    $invoiceValues = $orders
+                        ->pluck('invoice_numbers')
+                        ->flatMap(function ($raw) {
+                            $text = trim((string) $raw);
+                            $decoded = json_decode($text, true);
+                            if (is_array($decoded)) {
+                                return $decoded;
+                            }
+                            return preg_split('/[,\n\r]+/', $text) ?: [];
+                        })
+                        ->map(fn ($value) => trim((string) $value))
+                        ->filter()
+                        ->unique()
+                        ->values()
+                        ->all();
 
-        // Sales returns reduce the collectible balance. This keeps the peso
-        // notification aligned with Payments so a fully returned invoice is not
-        // reported as overdue simply because it has no cash payment.
-        $returnByInvoice = collect();
-        try {
-            if ($schema->hasTable('sales_returns') && $schema->hasTable('sales_return_items')) {
-                $invoiceValues = $orders
-                    ->pluck('invoice_numbers')
-                    ->flatMap(function ($raw) {
-                        $text = trim((string) $raw);
-                        $decoded = json_decode($text, true);
-                        if (is_array($decoded)) {
-                            return $decoded;
-                        }
-                        return preg_split('/[,\n\r]+/', $text) ?: [];
-                    })
-                    ->map(fn ($value) => trim((string) $value))
-                    ->filter()
-                    ->unique()
-                    ->values()
-                    ->all();
+                    if (!empty($invoiceValues)) {
+                        $returnRows = $sales->table('sales_returns as sr')
+                            ->join('sales_return_items as sri', 'sri.sales_return_id', '=', 'sr.id')
+                            ->whereIn('sr.invoice_no', $invoiceValues)
+                            ->whereRaw("UPPER(TRIM(COALESCE(sr.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
+                            ->selectRaw('sr.invoice_no, SUM(COALESCE(sri.return_amount, sri.subtotal, 0)) as return_total')
+                            ->groupBy('sr.invoice_no')
+                            ->get();
 
-                if (!empty($invoiceValues)) {
-                    $returnRows = $sales->table('sales_returns as sr')
-                        ->join('sales_return_items as sri', 'sri.sales_return_id', '=', 'sr.id')
-                        ->whereIn('sr.invoice_no', $invoiceValues)
-                        ->whereRaw("UPPER(TRIM(COALESCE(sr.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
-                        ->selectRaw('sr.invoice_no, SUM(COALESCE(sri.return_amount, sri.subtotal, 0)) as return_total')
-                        ->groupBy('sr.invoice_no')
-                        ->get();
-
-                    foreach ($returnRows as $returnRow) {
-                        $key = strtoupper(preg_replace('/\\s+/', '', trim((string) $returnRow->invoice_no)));
-                        if ($key !== '') {
-                            $returnByInvoice[$key] = (float) ($returnRow->return_total ?? 0);
+                        foreach ($returnRows as $returnRow) {
+                            $key = strtoupper(preg_replace('/\\s+/', '', trim((string) $returnRow->invoice_no)));
+                            if ($key !== '') {
+                                $returnByInvoice[$key] = (float) ($returnRow->return_total ?? 0);
+                            }
                         }
                     }
                 }
-            }
-        } catch (\Throwable $returnError) {
-            Log::warning('Overdue invoice notification could not read sales returns.', [
-                'message' => $returnError->getMessage(),
-            ]);
-        }
-
-        $today = now('Asia/Manila')->startOfDay();
-        $notifications = [];
-
-        foreach ($orders as $order) {
-            $invoiceDateRaw = trim((string) ($order->invoice_date ?? ''));
-            if ($invoiceDateRaw === '') {
-                continue;
+            } catch (\Throwable $returnError) {
+                Log::warning('Overdue invoice notification could not read sales returns.', [
+                    'message' => $returnError->getMessage(),
+                ]);
             }
 
-            try {
-                $invoiceDate = \Illuminate\Support\Carbon::parse($invoiceDateRaw, 'Asia/Manila')->startOfDay();
-            } catch (\Throwable $dateError) {
-                continue;
+            $today = now('Asia/Manila')->startOfDay();
+            $notifications = [];
+
+            foreach ($orders as $order) {
+                $invoiceDateRaw = trim((string) ($order->invoice_date ?? ''));
+                if ($invoiceDateRaw === '') {
+                    continue;
+                }
+
+                try {
+                    $invoiceDate = \Illuminate\Support\Carbon::parse($invoiceDateRaw, 'Asia/Manila')->startOfDay();
+                } catch (\Throwable $dateError) {
+                    continue;
+                }
+
+                $terms = max(0, (int) ($order->terms ?? 0));
+                $dueDate = $invoiceDate->copy()->addDays($terms);
+
+                if (!$today->greaterThan($dueDate)) {
+                    continue;
+                }
+
+                $paid = (float) ($paidByOrder[(int) $order->id] ?? 0);
+                $invoiceAmount = max(0, (float) ($order->total_amount ?? 0));
+
+                $invoiceLabel = trim((string) ($order->invoice_numbers ?? ''));
+                $decoded = json_decode($invoiceLabel, true);
+                $invoiceParts = is_array($decoded)
+                    ? collect($decoded)->map(fn ($value) => trim((string) $value))->filter()->values()
+                    : collect(preg_split('/[,\n\r]+/', $invoiceLabel) ?: [])
+                        ->map(fn ($value) => trim((string) $value))
+                        ->filter()
+                        ->values();
+
+                $returned = (float) $invoiceParts->sum(function ($invoiceNo) use ($returnByInvoice) {
+                    $key = strtoupper(preg_replace('/\\s+/', '', (string) $invoiceNo));
+                    return (float) ($returnByInvoice[$key] ?? 0);
+                });
+
+                $balance = max(0, round($invoiceAmount - $returned - $paid, 2));
+
+                if ($balance <= 0.004) {
+                    continue;
+                }
+
+                if ($invoiceParts->isNotEmpty()) {
+                    $invoiceLabel = $invoiceParts->implode(', ');
+                }
+                if ($invoiceLabel === '') {
+                    $invoiceLabel = '---';
+                }
+
+                $notifications[] = [
+                    'sales_order_id' => (int) $order->id,
+                    'order_number' => (string) ($order->order_number ?? ''),
+                    'invoice_no' => $invoiceLabel,
+                    'customer_id' => (int) ($order->customer_id ?? 0),
+                    'customer_name' => (string) ($order->customer_name ?? '---'),
+                    'invoice_date' => $invoiceDate->format('Y-m-d'),
+                    'terms_days' => $terms,
+                    'due_date' => $dueDate->format('Y-m-d'),
+                    'overdue_days' => $dueDate->diffInDays($today),
+                    'invoice_amount' => round($invoiceAmount, 2),
+                    'returned_amount' => round($returned, 2),
+                    'paid_amount' => round($paid, 2),
+                    'balance_due' => $balance,
+                ];
             }
 
-            $terms = max(0, (int) ($order->terms ?? 0));
-            $dueDate = $invoiceDate->copy()->addDays($terms);
+            usort($notifications, function ($a, $b) {
+                $days = ((int) ($b['overdue_days'] ?? 0)) <=> ((int) ($a['overdue_days'] ?? 0));
+                if ($days !== 0) {
+                    return $days;
+                }
 
-            if (!$today->greaterThan($dueDate)) {
-                continue;
-            }
-
-            $paid = (float) ($paidByOrder[(int) $order->id] ?? 0);
-            $invoiceAmount = max(0, (float) ($order->total_amount ?? 0));
-
-            $invoiceLabel = trim((string) ($order->invoice_numbers ?? ''));
-            $decoded = json_decode($invoiceLabel, true);
-            $invoiceParts = is_array($decoded)
-                ? collect($decoded)->map(fn ($value) => trim((string) $value))->filter()->values()
-                : collect(preg_split('/[,\n\r]+/', $invoiceLabel) ?: [])
-                    ->map(fn ($value) => trim((string) $value))
-                    ->filter()
-                    ->values();
-
-            $returned = (float) $invoiceParts->sum(function ($invoiceNo) use ($returnByInvoice) {
-                $key = strtoupper(preg_replace('/\\s+/', '', (string) $invoiceNo));
-                return (float) ($returnByInvoice[$key] ?? 0);
+                return strcmp((string) ($a['due_date'] ?? ''), (string) ($b['due_date'] ?? ''));
             });
 
-            $balance = max(0, round($invoiceAmount - $returned - $paid, 2));
-
-            if ($balance <= 0.004) {
-                continue;
-            }
-
-            if ($invoiceParts->isNotEmpty()) {
-                $invoiceLabel = $invoiceParts->implode(', ');
-            }
-            if ($invoiceLabel === '') {
-                $invoiceLabel = '---';
-            }
-
-            $notifications[] = [
-                'sales_order_id' => (int) $order->id,
-                'order_number' => (string) ($order->order_number ?? ''),
-                'invoice_no' => $invoiceLabel,
-                'customer_id' => (int) ($order->customer_id ?? 0),
-                'customer_name' => (string) ($order->customer_name ?? '---'),
-                'invoice_date' => $invoiceDate->format('Y-m-d'),
-                'terms_days' => $terms,
-                'due_date' => $dueDate->format('Y-m-d'),
-                'overdue_days' => $dueDate->diffInDays($today),
-                'invoice_amount' => round($invoiceAmount, 2),
-                'returned_amount' => round($returned, 2),
-                'paid_amount' => round($paid, 2),
-                'balance_due' => $balance,
+            return [
+                'success' => true,
+                'overdue_invoices' => $notifications,
+                'count' => count($notifications),
             ];
-        }
-
-        usort($notifications, function ($a, $b) {
-            $days = ((int) ($b['overdue_days'] ?? 0)) <=> ((int) ($a['overdue_days'] ?? 0));
-            if ($days !== 0) {
-                return $days;
-            }
-
-            return strcmp((string) ($a['due_date'] ?? ''), (string) ($b['due_date'] ?? ''));
         });
 
-        return response()->json([
-            'success' => true,
-            'overdue_invoices' => $notifications,
-            'count' => count($notifications),
-            'generated_at' => now('Asia/Manila')->toDateTimeString(),
-        ]);
+        $payload['generated_at'] = now('Asia/Manila')->toDateTimeString();
+        return response()->json($payload);
     } catch (\Throwable $e) {
         Log::error('Overdue invoice notification failed.', [
             'message' => $e->getMessage(),
