@@ -13,10 +13,12 @@ class ConvertProductLedgerPcOutToSet extends Command
         {--product-code= : Exact product code to resolve}
         {--from=2023-01-01 : Start date (inclusive)}
         {--to=2025-12-31 : End date (inclusive)}
-        {--skip-odd : Skip odd quantities instead of aborting; skipped rows remain PC/PCS}
+        {--pc-per-set=2 : Number of PC/PCS per SET (for example 2 or 4)}
+        {--skip-odd : Skip rows not divisible by --pc-per-set; skipped rows remain PC/PCS}
+        {--skip-non-divisible : Alias for --skip-odd}
         {--apply : Apply the update (default is dry-run)}';
 
-    protected $description = 'Convert PC/PCS OUT ledger rows to SET using 2 PC = 1 SET without changing stock balances.';
+    protected $description = 'Convert PC/PCS OUT ledger rows to SET using a configurable PC-per-SET ratio without changing stock balances.';
 
     public function handle(): int
     {
@@ -37,6 +39,14 @@ class ConvertProductLedgerPcOutToSet extends Command
 
         if ($from > $to) {
             $this->error('--from must be on or before --to.');
+
+            return self::FAILURE;
+        }
+
+        $pcPerSet = (int) $this->option('pc-per-set');
+
+        if ($pcPerSet < 1) {
+            $this->error('--pc-per-set must be a positive integer (for example 2 or 4).');
 
             return self::FAILURE;
         }
@@ -65,15 +75,15 @@ class ConvertProductLedgerPcOutToSet extends Command
             return self::SUCCESS;
         }
 
-        $oddRows = $allRows->filter(fn ($row) => ((int) $row->quantity_out % 2) !== 0)->values();
-        $skipOdd = (bool) $this->option('skip-odd');
+        $nonDivisibleRows = $allRows->filter(fn ($row) => ((int) $row->quantity_out % $pcPerSet) !== 0)->values();
+        $skipNonDivisible = (bool) ($this->option('skip-odd') || $this->option('skip-non-divisible'));
 
-        if ($oddRows->isNotEmpty() && ! $skipOdd) {
-            $this->error('Aborted: some OUT quantities are odd and cannot be converted with 2 PC = 1 SET.');
-            $this->line('Use --skip-odd to convert only the even rows and leave the odd rows as PC/PCS.');
+        if ($nonDivisibleRows->isNotEmpty() && ! $skipNonDivisible) {
+            $this->error("Aborted: some OUT quantities are not divisible by {$pcPerSet} and cannot be converted with {$pcPerSet} PC = 1 SET.");
+            $this->line('Use --skip-odd (or --skip-non-divisible) to convert only divisible rows and leave the rest as PC/PCS.');
             $this->table(
                 ['ID', 'Date', 'OUM', 'Quantity Out', 'Balance Stock'],
-                $oddRows->map(fn ($row) => [
+                $nonDivisibleRows->map(fn ($row) => [
                     $row->id,
                     $row->date,
                     $row->oum,
@@ -85,22 +95,22 @@ class ConvertProductLedgerPcOutToSet extends Command
             return self::FAILURE;
         }
 
-        $rows = $skipOdd
-            ? $allRows->filter(fn ($row) => ((int) $row->quantity_out % 2) === 0)->values()
+        $rows = $skipNonDivisible
+            ? $allRows->filter(fn ($row) => ((int) $row->quantity_out % $pcPerSet) === 0)->values()
             : $allRows;
 
         if ($rows->isEmpty()) {
-            $this->warn("No even-quantity PC/PCS OUT rows to convert for {$product->product_code} ({$productId}).");
-            $this->line("All {$oddRows->count()} matching row(s) have odd quantities and were skipped.");
+            $this->warn("No divisible PC/PCS OUT rows to convert for {$product->product_code} ({$productId}).");
+            $this->line("All {$nonDivisibleRows->count()} matching row(s) are not divisible by {$pcPerSet} and were skipped.");
 
             return self::SUCCESS;
         }
 
-        if ($oddRows->isNotEmpty()) {
-            $this->warn("Skipping {$oddRows->count()} odd-quantity row(s). They will remain PC/PCS.");
+        if ($nonDivisibleRows->isNotEmpty()) {
+            $this->warn("Skipping {$nonDivisibleRows->count()} row(s) whose quantity is not divisible by {$pcPerSet}. They will remain PC/PCS.");
             $this->table(
                 ['ID', 'Date', 'OUM', 'Quantity Out (skipped)', 'Balance Stock'],
-                $oddRows->map(fn ($row) => [
+                $nonDivisibleRows->map(fn ($row) => [
                     $row->id,
                     $row->date,
                     $row->oum,
@@ -111,7 +121,7 @@ class ConvertProductLedgerPcOutToSet extends Command
         }
 
         $totalPcOut = (int) $rows->sum('quantity_out');
-        $totalSetOut = $totalPcOut / 2;
+        $totalSetOut = $totalPcOut / $pcPerSet;
 
         $latestBefore = DB::connection('ledger')
             ->table('product_ledgers')
@@ -123,6 +133,7 @@ class ConvertProductLedgerPcOutToSet extends Command
         $this->info("Product: {$product->product_code} | {$product->description}");
         $this->line("Current master unit: {$product->unit}");
         $this->line("Date range: {$from} to {$to}");
+        $this->line("Conversion ratio: {$pcPerSet} PC/PCS = 1 SET");
         $this->line("Matching PC/PCS OUT rows: {$rows->count()}");
         $this->line("Total OUT quantity: {$totalPcOut} PC/PCS -> {$totalSetOut} SET");
         $this->line('Balance stock, quantity_in, junk, and 2026+ rows will NOT be changed.');
@@ -134,7 +145,7 @@ class ConvertProductLedgerPcOutToSet extends Command
                 $row->date,
                 $row->oum,
                 $row->quantity_out,
-                (int) $row->quantity_out / 2,
+                (int) $row->quantity_out / $pcPerSet,
                 $row->balance_stock,
             ])->all()
         );
@@ -145,7 +156,7 @@ class ConvertProductLedgerPcOutToSet extends Command
             return self::SUCCESS;
         }
 
-        $backupTable = 'product_ledgers_pc_out_backup_'.$productId.'_'.now()->format('Ymd_His');
+        $backupTable = 'product_ledgers_pc_out_backup_'.$productId.'_div'.$pcPerSet.'_'.now()->format('Ymd_His');
         $ids = $rows->pluck('id')->map(fn ($id) => (int) $id)->all();
         $idList = implode(',', $ids);
 
@@ -155,18 +166,18 @@ class ConvertProductLedgerPcOutToSet extends Command
              WHERE `id` IN ({$idList})"
         );
 
-        $affected = DB::connection('ledger')->transaction(function () use ($ids) {
+        $affected = DB::connection('ledger')->transaction(function () use ($ids, $pcPerSet) {
             return DB::connection('ledger')
                 ->table('product_ledgers')
                 ->whereIn('id', $ids)
                 ->update([
                     'oum' => 'SET',
-                    'quantity_out' => DB::raw('quantity_out / 2'),
+                    'quantity_out' => DB::raw('quantity_out / '.(int) $pcPerSet),
                 ]);
         });
 
         $remaining = $this->matchingQuery($productId, $from, $to)->count();
-        $remainingSkipped = $skipOdd ? $oddRows->count() : 0;
+        $remainingSkipped = $skipNonDivisible ? $nonDivisibleRows->count() : 0;
 
         $latestAfter = DB::connection('ledger')
             ->table('product_ledgers')
@@ -177,7 +188,7 @@ class ConvertProductLedgerPcOutToSet extends Command
 
         $this->info("Updated {$affected} ledger row(s).");
         $this->line("Backup table: {$backupTable}");
-        $this->line("Remaining PC/PCS OUT rows in range: {$remaining}".($remainingSkipped > 0 ? " (includes {$remainingSkipped} skipped odd row(s))" : ''));
+        $this->line("Remaining PC/PCS OUT rows in range: {$remaining}".($remainingSkipped > 0 ? " (includes {$remainingSkipped} skipped non-divisible row(s))" : ''));
         $this->line('Latest balance before: '.($latestBefore->balance_stock ?? 'n/a'));
         $this->line('Latest balance after: '.($latestAfter->balance_stock ?? 'n/a'));
 
@@ -186,8 +197,9 @@ class ConvertProductLedgerPcOutToSet extends Command
             'product_code' => $product->product_code,
             'from' => $from,
             'to' => $to,
+            'pc_per_set' => $pcPerSet,
             'rows_updated' => $affected,
-            'rows_skipped_odd' => $remainingSkipped,
+            'rows_skipped_non_divisible' => $remainingSkipped,
             'pc_out_total' => $totalPcOut,
             'set_out_total' => $totalSetOut,
             'backup_table' => $backupTable,
