@@ -11,16 +11,18 @@ use Throwable;
 class PurgeLedgerConversionBackups extends Command
 {
     protected $signature = 'w68:ledger:purge-conversion-backups
+        {--table= : Only purge this specific backup table (must match a known backup prefix)}
         {--apply : Dump and drop the backup tables (default is dry-run)}
         {--no-dump : Skip the SQL dump (not recommended)}';
 
-    protected $description = 'Safely list, dump, and drop only product ledger conversion backup tables.';
+    protected $description = 'Safely list, dump, and drop only known ledger backup tables.';
 
     private const PREFIXES = [
         'product_ledgers_pc_out_backup_',
         'product_ledgers_salrtn_in_backup_',
         'product_ledgers_pc_to_set_1to1_backup_',
         'pl_pc_to_set_roundup_',
+        'supplier_ledger_item_price_bak_',
     ];
 
     public function handle(): int
@@ -34,10 +36,29 @@ class PurgeLedgerConversionBackups extends Command
             return self::FAILURE;
         }
 
-        $backups = $this->findBackups($connection, $database);
+        $requestedTable = trim((string) $this->option('table'));
+
+        if ($requestedTable !== '' && ! $this->isBackupTable($requestedTable)) {
+            $this->error("`{$requestedTable}` is not a recognized backup table.");
+            $this->line('Recognized prefixes: '.implode(', ', self::PREFIXES));
+
+            return self::FAILURE;
+        }
+
+        $backups = $this->findBackups(
+            $connection,
+            $database,
+            $requestedTable !== '' ? $requestedTable : null
+        );
 
         if ($backups === []) {
-            $this->info("No conversion backup tables found in `{$database}`.");
+            if ($requestedTable !== '') {
+                $this->error("Backup table `{$requestedTable}` was not found in `{$database}`.");
+
+                return self::FAILURE;
+            }
+
+            $this->info("No backup tables found in `{$database}`.");
 
             return self::SUCCESS;
         }
@@ -45,7 +66,7 @@ class PurgeLedgerConversionBackups extends Command
         $totalRows = array_sum(array_column($backups, 'rows'));
 
         $this->info("Database: {$database}");
-        $this->line('Conversion backup tables found: '.count($backups)." | rows: {$totalRows}");
+        $this->line('Backup tables to process: '.count($backups)." | rows: {$totalRows}");
         $this->table(
             ['Table', 'Rows', 'Created'],
             array_map(fn (array $backup) => [
@@ -57,7 +78,7 @@ class PurgeLedgerConversionBackups extends Command
 
         if (! $this->option('apply')) {
             $this->warn('DRY RUN only. Re-run with --apply to dump and drop these tables.');
-            $this->line('The main `product_ledgers` table is not included.');
+            $this->line('The main `product_ledgers` table and non-backup tables are not included.');
 
             return self::SUCCESS;
         }
@@ -94,13 +115,21 @@ class PurgeLedgerConversionBackups extends Command
             }
         }
 
-        $remaining = $this->findBackups($connection, $database);
+        $remaining = $this->findBackups(
+            $connection,
+            $database,
+            $requestedTable !== '' ? $requestedTable : null
+        );
 
         $this->info("Dropped {$dropped} of ".count($backups).' table(s).');
-        $this->line('Remaining conversion backup tables: '.count($remaining));
+        $this->line(
+            ($requestedTable !== '' ? 'Remaining matching backup tables: ' : 'Remaining backup tables: ')
+            .count($remaining)
+        );
 
-        Log::info('W68 ledger conversion backup purge', [
+        Log::info('W68 ledger backup purge', [
             'database' => $database,
+            'requested_table' => $requestedTable !== '' ? $requestedTable : null,
             'found' => count($backups),
             'dropped' => $dropped,
             'dump_path' => $dumpPath,
@@ -116,7 +145,7 @@ class PurgeLedgerConversionBackups extends Command
         return self::SUCCESS;
     }
 
-    private function findBackups($connection, string $database): array
+    private function findBackups($connection, string $database, ?string $only = null): array
     {
         $tables = $connection->select(
             'SELECT table_name, create_time FROM information_schema.tables WHERE table_schema = ? ORDER BY table_name',
@@ -129,6 +158,10 @@ class PurgeLedgerConversionBackups extends Command
             $name = $table->table_name ?? $table->TABLE_NAME ?? null;
 
             if (! $name || ! $this->isBackupTable($name)) {
+                continue;
+            }
+
+            if ($only !== null && $name !== $only) {
                 continue;
             }
 
@@ -146,6 +179,10 @@ class PurgeLedgerConversionBackups extends Command
 
     private function isBackupTable(string $name): bool
     {
+        if (! preg_match('/^[A-Za-z0-9_]+$/', $name)) {
+            return false;
+        }
+
         foreach (self::PREFIXES as $prefix) {
             if (str_starts_with($name, $prefix)) {
                 return true;
