@@ -1007,6 +1007,33 @@ function formatLedgerOnlinePrice(value) {
         : '';
 }
 
+function shouldHideLedgerCost(entry) {
+    if (!entry || typeof entry !== 'object') {
+        return false;
+    }
+
+    const txType = String(entry.transaction_type || '').trim().toUpperCase();
+    const qtyOut = parseFloat(entry.quantity_out) || 0;
+    const junkQty = parseFloat(entry.junk) || 0;
+    const remarks = String(entry.remarks || '').trim().toLowerCase();
+
+    return txType === 'OUT'
+        || qtyOut > 0
+        || txType === 'JUNK'
+        || junkQty > 0
+        || remarks.includes('sales return good items')
+        || remarks.includes('junk')
+        || remarks.includes('inventory adjustment via admin panel');
+}
+
+function formatLedgerCost(entry) {
+    if (!entry || entry.cost === null || entry.cost === undefined || entry.cost === '' || shouldHideLedgerCost(entry)) {
+        return '';
+    }
+
+    return formatLedgerCurrency(entry.cost);
+}
+
 // W68_PRODUCT_LEDGER_HISTORICAL_ONLINE_PRICE_20261020
 
 function resetLedgerSearchFilters() {
@@ -1044,8 +1071,10 @@ function ledgerSearchText(entry, column) {
             return `${entry.price ?? ''} ${formatLedgerCurrency(entry.price)}`;
         case 'online':
             return `${entry.price_online ?? ''} ${formatLedgerOnlinePrice(entry.price_online)}`;
-        case 'cost':
-            return `${entry.cost ?? ''} ${formatLedgerCurrency(entry.cost)}`;
+        case 'cost': {
+            const formattedCost = formatLedgerCost(entry);
+            return formattedCost === '' ? '' : `${entry.cost ?? ''} ${formattedCost}`;
+        }
         case 'remarks':
             return entry.remarks || '';
         default:
@@ -1079,7 +1108,7 @@ function renderLedgerEntries(entries) {
                 '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + escapeHtml(entry.oum || '---') + '</td>' +
                 '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + formatLedgerCurrency(entry.price) + '</td>' +
                 '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + formatLedgerOnlinePrice(entry.price_online) + '</td>' +
-                '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + formatLedgerCurrency(entry.cost) + '</td>' +
+                '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + formatLedgerCost(entry) + '</td>' +
                 '<td class="py-2.5 px-3 text-slate-500" style="min-width: 220px; white-space: normal; overflow-wrap: anywhere;" title="' + escapeHtml(remarks) + '">' + escapeHtml(remarks) + '</td>' +
             '</tr>';
         }).join('');
@@ -2080,7 +2109,7 @@ function loadProductLedger(productId) {
                         '<td class="py-2.5 px-3 text-center font-bold text-slate-800 border-x border-slate-100">' + (parseFloat(entry.balance_stock) || 0) + '</td>' +
                         '<td class="py-2.5 px-3 text-slate-600">' + (entry.oum || '---') + '</td>' +
                         '<td class="py-2.5 px-3 text-slate-600">' + (entry.price ? '₱' + parseFloat(entry.price).toLocaleString(undefined, {minimumFractionDigits: 2}) : '---') + '</td>' +
-                        '<td class="py-2.5 px-3 text-slate-600">' + (entry.cost ? '₱' + parseFloat(entry.cost).toLocaleString(undefined, {minimumFractionDigits: 2}) : '---') + '</td>' +
+                        '<td class="py-2.5 px-3 text-slate-600">' + formatLedgerCost(entry) + '</td>' +
                         '<td class="py-2.5 px-3 text-slate-400 italic max-w-[120px] truncate" title="' + (entry.remarks || '') + '">' + (entry.remarks || '---') + '</td>' +
                     '</tr>';
                 }).join('');

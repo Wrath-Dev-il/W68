@@ -1885,9 +1885,25 @@ Route::get('/admin/masterlist/product/ledger/{id}', function ($id) {
         ) {
             $sourceType = strtolower(trim((string) ($entry->source_type ?? '')));
             $remarks = strtolower(trim((string) ($entry->remarks ?? '')));
+            $transactionType = strtoupper(trim((string) ($entry->transaction_type ?? '')));
+            $quantityOut = (float) ($entry->quantity_out ?? 0);
+            $junkQty = (float) ($entry->junk ?? 0);
             $ledgerId = (int) ($entry->id ?? 0);
             $sourceId = (int) ($entry->source_id ?? 0);
             $sourceItemId = (int) ($entry->source_item_id ?? 0);
+
+            // Hide Cost (render blank in UI) on OUT movements and Sales Return Good Items / Junk / Inventory adjustment rows.
+            if (
+                $transactionType === 'OUT'
+                || $quantityOut > 0
+                || $transactionType === 'JUNK'
+                || $junkQty > 0
+                || str_contains($remarks, 'sales return good items')
+                || str_contains($remarks, 'junk')
+                || str_contains($remarks, 'inventory adjustment via admin panel')
+            ) {
+                $entry->cost = null;
+            }
 
             $isOnlineInvoiceMovement =
                 $sourceType === 'online_report'
