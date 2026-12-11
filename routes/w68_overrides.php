@@ -1892,7 +1892,9 @@ Route::get('/admin/masterlist/product/ledger/{id}', function ($id) {
             $sourceId = (int) ($entry->source_id ?? 0);
             $sourceItemId = (int) ($entry->source_item_id ?? 0);
 
-            // Hide Cost (render blank in UI) on OUT movements and Sales Return Good Items / Junk / Inventory adjustment rows.
+            // W68_PRODUCT_LEDGER_HIDE_ONLINE_REPORT_PRICE_20261211
+            // Hide Cost (render blank in UI) on OUT movements, Online Report Generation,
+            // Sales Return Good Items, Junk, and Inventory adjustment rows.
             if (
                 $transactionType === 'OUT'
                 || $quantityOut > 0
@@ -1901,6 +1903,7 @@ Route::get('/admin/masterlist/product/ledger/{id}', function ($id) {
                 || str_contains($remarks, 'sales return good items')
                 || str_contains($remarks, 'junk')
                 || str_contains($remarks, 'inventory adjustment via admin panel')
+                || str_contains($remarks, 'online report generation')
             ) {
                 $entry->cost = null;
             }

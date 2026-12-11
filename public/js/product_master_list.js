@@ -1007,6 +1007,15 @@ function formatLedgerOnlinePrice(value) {
         : '';
 }
 
+// W68_PRODUCT_LEDGER_HIDE_ONLINE_REPORT_PRICE_20261211
+function isOnlineReportGeneration(entry) {
+    if (!entry || typeof entry !== 'object') {
+        return false;
+    }
+
+    return String(entry.remarks || '').trim().toLowerCase().includes('online report generation');
+}
+
 function shouldHideLedgerCost(entry) {
     if (!entry || typeof entry !== 'object') {
         return false;
@@ -1023,7 +1032,16 @@ function shouldHideLedgerCost(entry) {
         || junkQty > 0
         || remarks.includes('sales return good items')
         || remarks.includes('junk')
-        || remarks.includes('inventory adjustment via admin panel');
+        || remarks.includes('inventory adjustment via admin panel')
+        || remarks.includes('online report generation');
+}
+
+function shouldHideLedgerPrice(entry) {
+    return isOnlineReportGeneration(entry);
+}
+
+function formatLedgerPrice(entry) {
+    return shouldHideLedgerPrice(entry) ? '' : formatLedgerCurrency(entry ? entry.price : null);
 }
 
 function formatLedgerCost(entry) {
@@ -1067,8 +1085,10 @@ function ledgerSearchText(entry, column) {
             return String(parseFloat(entry.balance_stock) || 0);
         case 'oum':
             return entry.oum || '';
-        case 'sell':
-            return `${entry.price ?? ''} ${formatLedgerCurrency(entry.price)}`;
+        case 'sell': {
+            const formattedPrice = formatLedgerPrice(entry);
+            return formattedPrice === '' ? '' : `${entry.price ?? ''} ${formattedPrice}`;
+        }
         case 'online':
             return `${entry.price_online ?? ''} ${formatLedgerOnlinePrice(entry.price_online)}`;
         case 'cost': {
@@ -1106,7 +1126,7 @@ function renderLedgerEntries(entries) {
                 '<td class="py-2.5 px-3 text-center font-bold whitespace-nowrap" style="color:#8B4513;">' + (parseFloat(entry.junk) || 0) + '</td>' +
                 '<td class="py-2.5 px-3 text-center font-bold text-slate-800 border-x border-slate-100 whitespace-nowrap">' + (parseFloat(entry.balance_stock) || 0) + '</td>' +
                 '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + escapeHtml(entry.oum || '---') + '</td>' +
-                '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + formatLedgerCurrency(entry.price) + '</td>' +
+                '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + formatLedgerPrice(entry) + '</td>' +
                 '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + formatLedgerOnlinePrice(entry.price_online) + '</td>' +
                 '<td class="py-2.5 px-3 text-slate-600 whitespace-nowrap">' + formatLedgerCost(entry) + '</td>' +
                 '<td class="py-2.5 px-3 text-slate-500" style="min-width: 220px; white-space: normal; overflow-wrap: anywhere;" title="' + escapeHtml(remarks) + '">' + escapeHtml(remarks) + '</td>' +
@@ -2108,7 +2128,7 @@ function loadProductLedger(productId) {
                         '<td class="py-2.5 px-3 text-center font-bold" style="color:#8B4513;">' + (parseFloat(entry.junk) || 0) + '</td>' +
                         '<td class="py-2.5 px-3 text-center font-bold text-slate-800 border-x border-slate-100">' + (parseFloat(entry.balance_stock) || 0) + '</td>' +
                         '<td class="py-2.5 px-3 text-slate-600">' + (entry.oum || '---') + '</td>' +
-                        '<td class="py-2.5 px-3 text-slate-600">' + (entry.price ? '₱' + parseFloat(entry.price).toLocaleString(undefined, {minimumFractionDigits: 2}) : '---') + '</td>' +
+                        '<td class="py-2.5 px-3 text-slate-600">' + formatLedgerPrice(entry) + '</td>' +
                         '<td class="py-2.5 px-3 text-slate-600">' + formatLedgerCost(entry) + '</td>' +
                         '<td class="py-2.5 px-3 text-slate-400 italic max-w-[120px] truncate" title="' + (entry.remarks || '') + '">' + (entry.remarks || '---') + '</td>' +
                     '</tr>';
