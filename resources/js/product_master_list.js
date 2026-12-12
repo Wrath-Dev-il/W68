@@ -4028,7 +4028,8 @@ window.applyViewPictureManager = function() {
 })();
 
 /* W68_PRODUCT_CODE_PART_NUMBER_STRETCH_20261212
-   Product Code / Part Number fields can grow vertically on demand.
+   W68_SPEC_APP_STRETCH_20261212
+   Product Code / Part Number / Specification / Application fields can grow vertically on demand.
    The same shared script is used by the Special, Regular, Admin, and Warehouse pages. */
 ;(function () {
     'use strict';
@@ -4068,6 +4069,9 @@ window.applyViewPictureManager = function() {
                 white-space: pre-wrap;
                 overflow-wrap: anywhere;
                 word-break: break-word;
+            }
+            .w68-stretch-field.w68-stretch-field--resizable {
+                resize: vertical;
             }
             .w68-stretch-field.is-expanded {
                 overflow-y: auto;
@@ -4175,11 +4179,13 @@ window.applyViewPictureManager = function() {
         return field.name === 'part_number' ? 'Part Number' : 'Product Code';
     }
 
-    function resizeExpanded(textarea) {
+    function resizeExpanded(textarea, maxHeight) {
+        const cap = maxHeight || 260;
         textarea.style.height = 'auto';
-        const visibleHeight = Math.min(textarea.scrollHeight + 2, 260);
+        const fullHeight = textarea.scrollHeight + 2;
+        const visibleHeight = Math.min(fullHeight, cap);
         textarea.style.height = visibleHeight + 'px';
-        textarea.style.overflowY = textarea.scrollHeight + 2 > 260 ? 'auto' : 'hidden';
+        textarea.style.overflowY = fullHeight > cap ? 'auto' : 'hidden';
     }
 
     function enhanceField(field) {
@@ -4229,7 +4235,7 @@ window.applyViewPictureManager = function() {
             button.setAttribute('aria-label', button.title);
 
             if (expanded) {
-                resizeExpanded(textarea);
+                resizeExpanded(textarea, 260);
             } else {
                 textarea.style.height = compactHeight + 'px';
                 textarea.style.minHeight = compactHeight + 'px';
@@ -4255,7 +4261,7 @@ window.applyViewPictureManager = function() {
                 }
             }
 
-            if (expanded) resizeExpanded(textarea);
+            if (expanded) resizeExpanded(textarea, 260);
         });
 
         // Product codes and part numbers must remain single-line values.
@@ -4269,6 +4275,79 @@ window.applyViewPictureManager = function() {
         field.remove();
     }
 
+    function textareaIntrinsicHeight(textarea) {
+        const style = window.getComputedStyle(textarea);
+        const rows = parseInt(textarea.getAttribute('rows') || '3', 10) || 3;
+        const fontSize = parseFloat(style.fontSize) || 14;
+        const lineHeight = parseFloat(style.lineHeight) || fontSize * 1.35;
+        const paddingTop = parseFloat(style.paddingTop) || 0;
+        const paddingBottom = parseFloat(style.paddingBottom) || 0;
+        const borderTop = parseFloat(style.borderTopWidth) || 0;
+        const borderBottom = parseFloat(style.borderBottomWidth) || 0;
+        return Math.max(34, Math.ceil(lineHeight * rows + paddingTop + paddingBottom + borderTop + borderBottom));
+    }
+
+    function enhanceTextareaField(field, label, maxHeight, resizable) {
+        if (!field || field.dataset.w68StretchReady === '1') return;
+
+        const compactHeight = textareaIntrinsicHeight(field);
+        const cap = maxHeight || 320;
+
+        field.classList.add('w68-stretch-field');
+        if (resizable) field.classList.add('w68-stretch-field--resizable');
+        field.dataset.w68StretchReady = '1';
+        field.style.height = compactHeight + 'px';
+        field.style.minHeight = compactHeight + 'px';
+        field.style.overflowY = 'hidden';
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'w68-stretch-wrap';
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'w68-stretch-btn';
+        button.style.height = '46px';
+        button.style.minHeight = '46px';
+        button.innerHTML = stretchIcon(14);
+        button.setAttribute('aria-expanded', 'false');
+        if (field.id) button.setAttribute('aria-controls', field.id);
+        button.title = 'Expand ' + label;
+        button.setAttribute('aria-label', button.title);
+
+        let expanded = false;
+
+        function setExpanded(nextExpanded) {
+            expanded = nextExpanded;
+            wrapper.classList.toggle('is-expanded', expanded);
+            field.classList.toggle('is-expanded', expanded);
+            button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            button.title = (expanded ? 'Collapse ' : 'Expand ') + label;
+            button.setAttribute('aria-label', button.title);
+
+            if (expanded) {
+                resizeExpanded(field, cap);
+            } else {
+                field.style.height = compactHeight + 'px';
+                field.style.minHeight = compactHeight + 'px';
+                field.style.overflowY = 'hidden';
+            }
+        }
+
+        button.addEventListener('click', function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            setExpanded(!expanded);
+        });
+
+        field.addEventListener('input', function () {
+            if (expanded) resizeExpanded(field, cap);
+        });
+
+        field.parentNode.insertBefore(wrapper, field);
+        wrapper.appendChild(field);
+        wrapper.appendChild(button);
+    }
+
     function enhanceFields() {
         [
             '#add-product-form input[name="product_code"]',
@@ -4280,6 +4359,14 @@ window.applyViewPictureManager = function() {
         ].forEach(function (selector) {
             const field = document.querySelector(selector);
             if (field) enhanceField(field);
+        });
+
+        [
+            ['#view-prod-spec', 'Specification'],
+            ['#view-prod-app', 'Application']
+        ].forEach(function (config) {
+            const field = document.querySelector(config[0]);
+            if (field) enhanceTextareaField(field, config[1], 320, true);
         });
     }
 
