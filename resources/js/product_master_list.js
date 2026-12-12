@@ -1036,8 +1036,17 @@ function shouldHideLedgerCost(entry) {
         || remarks.includes('online report generation');
 }
 
+// W68_PRODUCT_LEDGER_HIDE_INVENTORY_ADJUSTMENT_PRICE_20261212
 function shouldHideLedgerPrice(entry) {
-    return isOnlineReportGeneration(entry);
+    if (isOnlineReportGeneration(entry)) {
+        return true;
+    }
+
+    if (!entry || typeof entry !== 'object') {
+        return false;
+    }
+
+    return String(entry.remarks || '').trim().toLowerCase().includes('inventory adjustment via admin panel');
 }
 
 function formatLedgerPrice(entry) {
