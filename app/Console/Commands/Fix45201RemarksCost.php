@@ -16,14 +16,14 @@ class Fix45201RemarksCost extends Command
     protected $signature = 'ledger:fix-45201-remarks-cost
         {--apply : Actually update remarks/cost (default is dry-run)}';
 
-    protected $description = 'Restore remarks on ledger 812385, and set remarks=CHGRR + cost=300 on ledger 1368786 (product 45201-68H02-RH only). Quantities and balances are NOT changed.';
+    protected $description = 'Set remarks=CHGRR on ledger 812385, and remarks=CHGRR + cost=300 on ledger 1368786 (product 45201-68H02-RH only). Quantities and balances are NOT changed.';
 
     /**
      * Ledger id => columns to set.
      */
     private const FIXES = [
         812385 => [
-            'remarks' => 'Purchase Order / LEGACY_PO_LEDGER_IMPORT / source=LEGACY_PORDER_IMPORT / po_id=24451',
+            'remarks' => 'CHGRR',
         ],
         1368786 => [
             'remarks' => 'CHGRR',
