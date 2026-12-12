@@ -25,7 +25,7 @@ class Fix45201LedgerNames extends Command
         812385 => ['entity_name' => '1HYREAL AUTO PARTS CO.,', 'supplier_id' => 320],
         1229927 => ['entity_name' => 'RED SEA AUTO SUPPLY', 'customer_id' => 51],
         1232386 => ['entity_name' => 'PHIL. ALL TRAC MOTORS CORP.', 'customer_id' => 21],
-        1497149 => ['entity_name' => '1HYREAL AUTO PARTS CO.,', 'supplier_id' => 320],
+        1497149 => ['entity_name' => '1HYREAL AUTO PARTS CO.,', 'supplier_id' => 320, 'cost' => 300.00],
     ];
 
     public function handle(): int
@@ -60,10 +60,11 @@ class Fix45201LedgerNames extends Command
 
             $alreadySet = $row->entity_name === $fix['entity_name']
                 && (! isset($fix['customer_id']) || (int) $row->customer_id === $fix['customer_id'])
-                && (! isset($fix['supplier_id']) || (int) $row->supplier_id === $fix['supplier_id']);
+                && (! isset($fix['supplier_id']) || (int) $row->supplier_id === $fix['supplier_id'])
+                && (! isset($fix['cost']) || (float) $row->cost === (float) $fix['cost']);
 
             $this->line("#{$id} {$row->transaction_type} {$row->date} txn={$row->transaction_number} ref={$row->reference_number}");
-            $this->line("   now : entity_name=".($row->entity_name ?? 'NULL')." supplier_id=".($row->supplier_id ?? 'NULL')." customer_id=".($row->customer_id ?? 'NULL')." balance_stock={$row->balance_stock}");
+            $this->line("   now : entity_name=".($row->entity_name ?? 'NULL')." supplier_id=".($row->supplier_id ?? 'NULL')." customer_id=".($row->customer_id ?? 'NULL')." cost={$row->cost} balance_stock={$row->balance_stock}");
 
             if ($alreadySet) {
                 $this->line('   -> already fixed, skipped.');
@@ -74,14 +75,14 @@ class Fix45201LedgerNames extends Command
             $pending++;
             $this->info('   -> '.($apply ? 'WILL SET' : 'WOULD SET').": entity_name='{$fix['entity_name']}'"
                 .(isset($fix['supplier_id']) ? " supplier_id={$fix['supplier_id']}" : '')
-                .(isset($fix['customer_id']) ? " customer_id={$fix['customer_id']}" : ''));
+                .(isset($fix['customer_id']) ? " customer_id={$fix['customer_id']}" : '')
+                .(isset($fix['cost']) ? ' cost='.number_format((float) $fix['cost'], 2) : ''));
 
             if ($apply) {
                 try {
                     $connection->table('product_ledgers')
                         ->where('product_id', self::PRODUCT_ID)
                         ->where('id', $id)
-                        ->whereNull('entity_name')
                         ->update($fix);
                 } catch (Throwable $e) {
                     $this->error('   FAILED: '.$e->getMessage());
