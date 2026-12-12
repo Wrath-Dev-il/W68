@@ -13,10 +13,14 @@ class Fix45201RemarksCost extends Command
 
     private const PRODUCT_ID = 36930; // 45201-68H02-RH ( 10MM X 10MM Bushing )
 
+    private const ANCHOR_LEDGER_ID = 1368786;
+
+    private const ANCHOR_BALANCE = 30;
+
     protected $signature = 'ledger:fix-45201-remarks-cost
         {--apply : Actually update remarks/cost (default is dry-run)}';
 
-    protected $description = 'Set remarks=CHGRR on ledger 812385, and remarks=CHGRR + cost=300 on ledger 1368786 (product 45201-68H02-RH only). Quantities and balances are NOT changed.';
+    protected $description = 'Set remarks=CHGRR on ledger 812385, remarks=CHGRR + cost=300 on ledger 1368786, anchor balance_stock=30 at 1368786 and recalculate balance_stock for later rows of product 45201-68H02-RH only. Quantities are NOT changed.';
 
     /**
      * Ledger id => columns to set.
@@ -108,7 +112,53 @@ class Fix45201RemarksCost extends Command
             $this->line('Run again with --apply to save these changes.');
         }
 
-        Log::info('W68_FIX_45201_REMARKS_COST_20261212', ['apply' => $apply, 'pending' => $pending, 'skipped' => $skipped]);
+        // Recalculate balance_stock from the anchor row onward (this item only).
+        $this->line('');
+        $this->line('Balance recalculation from ledger #'.self::ANCHOR_LEDGER_ID.' (anchor stock = '.self::ANCHOR_BALANCE.'):');
+        $recalcRows = $connection->table('product_ledgers')
+            ->where('product_id', self::PRODUCT_ID)
+            ->where('id', '>=', self::ANCHOR_LEDGER_ID)
+            ->orderBy('id')
+            ->get();
+
+        $running = self::ANCHOR_BALANCE;
+        $recalcPending = 0;
+        $latest = null;
+
+        foreach ($recalcRows as $row) {
+            if ((int) $row->id === self::ANCHOR_LEDGER_ID) {
+                $computed = self::ANCHOR_BALANCE;
+            } else {
+                $computed = $running + (int) $row->quantity_in - (int) $row->quantity_out - (int) $row->junk;
+            }
+            $running = $computed;
+            $latest = $computed;
+
+            $changed = (int) $row->balance_stock !== $computed;
+            if ($changed) {
+                $recalcPending++;
+            }
+
+            $this->line("#{$row->id} {$row->date} {$row->transaction_number}: balance_stock {$row->balance_stock} -> {$computed}".($changed ? '' : ' (unchanged)'));
+
+            if ($apply && $changed) {
+                try {
+                    $connection->table('product_ledgers')
+                        ->where('product_id', self::PRODUCT_ID)
+                        ->where('id', $row->id)
+                        ->update(['balance_stock' => $computed]);
+                } catch (Throwable $e) {
+                    $this->error('   FAILED: '.$e->getMessage());
+                    Log::error('W68_FIX_45201_REMARKS_COST_20261212 failed', ['id' => $row->id, 'error' => $e->getMessage()]);
+
+                    return self::FAILURE;
+                }
+            }
+        }
+
+        $this->line("Recalculation pending: {$recalcPending} | Latest stock for this item after recalculation: {$latest}");
+
+        Log::info('W68_FIX_45201_REMARKS_COST_20261212', ['apply' => $apply, 'pending' => $pending, 'skipped' => $skipped, 'recalc_pending' => $recalcPending, 'latest_stock' => $latest]);
 
         return self::SUCCESS;
     }
