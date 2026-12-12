@@ -672,7 +672,8 @@ class DeveloperInventoryControlController extends Controller
                 'oum' => $data['oum'] ?: ($product->unit ?: null),
                 'price' => $action === 'sales' ? $price : 0,
                 'cost' => $action === 'purchase' ? $price : (float) ($product->cost ?? 0),
-                'remarks' => $this->manualRemarks($action, $data['channel']),
+                // W68_DEVELOPER_LEDGER_REMARKS_20261212: use the Remarks typed in the modal verbatim; blank keeps the old auto marker.
+                'remarks' => trim((string) ($data['remarks'] ?? '')) !== '' ? trim((string) $data['remarks']) : $this->manualRemarks($action, $data['channel']),
                 'idempotency_key' => 'developer_manual:' . Str::uuid(),
                 'created_at' => $createdAt,
                 'updated_at' => now('Asia/Manila')->format('Y-m-d H:i:s'),
@@ -730,7 +731,8 @@ class DeveloperInventoryControlController extends Controller
                 'oum' => $data['oum'] ?: ($product->unit ?: null),
                 'price' => $action === 'sales' ? $price : 0,
                 'cost' => $action === 'purchase' ? $price : (float) ($existing->cost ?? $product->cost ?? 0),
-                'remarks' => $this->manualRemarks($action, $data['channel'], (string) ($existing->remarks ?? '')),
+                // W68_DEVELOPER_LEDGER_REMARKS_20261212: editing must NOT rewrite remarks. Save only a newly typed non-empty Remarks; otherwise keep the existing remarks exactly as-is.
+                'remarks' => trim((string) ($data['remarks'] ?? '')) !== '' ? trim((string) $data['remarks']) : ($existing->remarks ?? null),
                 'updated_at' => now('Asia/Manila')->format('Y-m-d H:i:s'),
                 'created_at' => $createdAt,
             ]);
@@ -803,6 +805,7 @@ class DeveloperInventoryControlController extends Controller
             'balance_stock' => ['required', 'integer'],
             'oum' => ['nullable', 'string', 'max:255'],
             'price' => ['required', 'numeric', 'min:0'],
+            'remarks' => ['nullable', 'string', 'max:1000'],
             'created_at' => ['required', 'date'],
             'channel' => ['required', 'in:online,local'],
         ]);
@@ -935,6 +938,7 @@ class DeveloperInventoryControlController extends Controller
             'balance_stock' => (int) $row->balance_stock,
             'oum' => (string) ($row->oum ?? ''),
             'price' => (float) ($action === 'sales' ? $row->price : $row->cost),
+            'remarks' => $remarks,
             'channel' => $channel,
             'source_type' => (string) ($row->source_type ?? ''),
             'created_at' => $createdAt?->format('Y-m-d H:i:s'),

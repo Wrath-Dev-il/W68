@@ -818,6 +818,7 @@ const ledgerBalanceStock = document.getElementById('ledgerBalanceStock');
 const ledgerOum = document.getElementById('ledgerOum');
 const ledgerPrice = document.getElementById('ledgerPrice');
 const ledgerPriceLabel = document.getElementById('ledgerPriceLabel');
+const ledgerRemarks = document.getElementById('ledgerRemarks');
 const saveLedgerEntryBtn = document.getElementById('saveLedgerEntryBtn');
 const ledgerDeleteConfirmModal = document.getElementById('ledgerDeleteConfirmModal');
 const ledgerDeleteConfirmText = document.getElementById('ledgerDeleteConfirmText');
@@ -1556,6 +1557,7 @@ function openLedgerModal(entry = null) {
     ledgerBalanceStock.value = entry?.balance_stock ?? productLedgerState.latestBalance;
     ledgerOum.value = entry?.oum || product.unit || '';
     ledgerPrice.value = entry?.price ?? (action === 'purchase' ? Number(product.cost || 0) : 0);
+    if (ledgerRemarks) ledgerRemarks.value = entry?.remarks || '';
     const channel = entry?.channel || 'online';
     const channelRadio = ledgerEntryForm?.querySelector(`input[name="ledger_channel"][value="${channel}"]`);
     if (channelRadio) channelRadio.checked = true;
@@ -1602,6 +1604,7 @@ ledgerEntryForm?.addEventListener('submit', async (event) => {
         balance_stock: Number(ledgerBalanceStock.value),
         oum: ledgerOum.value.trim(),
         price: Number(ledgerPrice.value),
+        remarks: ledgerRemarks ? ledgerRemarks.value : '',
         created_at: ledgerEntryCreatedAt.value,
         channel: ledgerEntryForm.querySelector('input[name="ledger_channel"]:checked')?.value || 'online',
     };

@@ -1069,6 +1069,11 @@
                         <label id="ledgerPriceLabel" class="developer-form-label" for="ledgerPrice">Price</label>
                         <input id="ledgerPrice" type="number" min="0" step="0.01" class="developer-form-control" required>
                     </div>
+                    {{-- W68_DEVELOPER_LEDGER_REMARKS_20261212: manual Remarks for Add Sales / Add Purchase; prefilled on Edit so editing keeps the same remarks unless changed here. --}}
+                    <div class="md:col-span-2">
+                        <label class="developer-form-label" for="ledgerRemarks">Remarks</label>
+                        <textarea id="ledgerRemarks" rows="2" maxlength="1000" class="developer-form-control" placeholder="e.g. CHGRR or CHGINVC (leave blank on Add for the auto marker; on Edit blank keeps the existing remarks)"></textarea>
+                    </div>
                 </div>
                 <div>
                     <span class="developer-form-label">Channel</span>
