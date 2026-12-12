@@ -111,12 +111,33 @@ class Fix45201SupplierCost extends Command
             }
         }
 
+        // Also set cost=300 on product_ledgers purchase (IN) rows of both
+        // items from 1HYREAL (e.g. LH id 1368787 was cost 0). RH rows and
+        // LH 1390975 are already 300 locally; this normalizes any other.
+        $plRows = $conn->table('product_ledgers')
+            ->whereIn('product_id', [36930, 36931])
+            ->where('transaction_type', 'IN')
+            ->where('entity_name', '1HYREAL AUTO PARTS CO.,')
+            ->orderBy('id')
+            ->get();
+
+        $plChanges = [];
+        $this->line('Product ledger purchase rows (cost '.self::COST.'):');
+        foreach ($plRows as $r) {
+            $changed = bccomp((string) $r->cost, '300.00', 2) !== 0;
+            if ($changed) {
+                $plChanges[] = (int) $r->id;
+                $changes++;
+            }
+            $this->line("  ledger_id={$r->id} product_id={$r->product_id} txn={$r->transaction_number} qty_in={$r->quantity_in} cost {$r->cost} -> 300.00".($changed ? ' [CHANGED]' : ' [already ok]'));
+        }
+
         $this->info($changes === 0
             ? 'No changes needed; cost is already 300 for both items.'
             : "{$changes} change(s) " . ($apply ? 'to apply.' : 'needed (dry-run).'));
 
         if ($apply && $changes > 0) {
-            $conn->transaction(function () use ($conn, $items, $newSubtotalByItem, $creditChanges) {
+            $conn->transaction(function () use ($conn, $items, $newSubtotalByItem, $creditChanges, $plChanges) {
                 foreach ($items as $it) {
                     $conn->table('supplier_ledger_items')
                         ->where('id', $it->id)
@@ -129,6 +150,11 @@ class Fix45201SupplierCost extends Command
                     $conn->table('supplier_ledgers')
                         ->where('id', $ledgerId)
                         ->update(['credit_amount' => $credit]);
+                }
+                foreach ($plChanges as $plId) {
+                    $conn->table('product_ledgers')
+                        ->where('id', $plId)
+                        ->update(['cost' => self::COST]);
                 }
             });
 
