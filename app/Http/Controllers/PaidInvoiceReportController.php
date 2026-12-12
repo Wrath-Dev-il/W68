@@ -166,9 +166,10 @@ class PaidInvoiceReportController extends Controller
 
         try {
             $report = $this->buildReportData($request);
+            $isPaidOnly = ($report['payment_status'] ?? 'both') === 'paid';
             $prefix = $report['report_type'] === 'purchase_order'
-                ? 'purchase-order-paid-report-'
-                : 'sales-order-paid-report-';
+                ? ($isPaidOnly ? 'purchase-order-paid-report-' : 'purchase-order-report-')
+                : ($isPaidOnly ? 'sales-order-paid-report-' : 'sales-order-report-');
 
             $filename = $prefix . Carbon::now('Asia/Manila')->format('Ymd-His') . '.xlsx';
 
@@ -204,6 +205,7 @@ class PaidInvoiceReportController extends Controller
         return in_array((int) ($user->account_type ?? 0), array_map('intval', $allowedTypes), true);
     }
 
+    // W68_PAID_UNPAID_REPORT_TYPE_20261212
     public function buildReportData(Request $request): array
     {
         @ini_set('memory_limit', '1024M');
@@ -218,6 +220,8 @@ class PaidInvoiceReportController extends Controller
         }
 
         $reportType = self::normalizeReportType((string) $request->input('report_type', 'sales_order'));
+        $paymentStatus = self::normalizePaymentStatus((string) $request->input('payment_status', 'both'));
+        $includeUnpaid = $paymentStatus === 'both';
         $dateType = self::normalizeDateType((string) $request->input('date_type', 'annual'));
         $date = trim((string) $request->input('date', ''));
         $dateFrom = trim((string) $request->input('date_from', ''));
@@ -229,31 +233,39 @@ class PaidInvoiceReportController extends Controller
         if ($reportType === 'purchase_order') {
             $supplierIds = self::parseIdList($request->input('supplier_ids', []), $request->input('supplier_id'));
             $supplierNames = self::parseNameList($request->input('supplier_names', []), $request->input('supplier'));
-            $groups = $this->buildPaidPurchaseOrderGroups($dateBounds, $supplierIds, $supplierNames);
+            $groups = $this->buildPaidPurchaseOrderGroups($dateBounds, $supplierIds, $supplierNames, $includeUnpaid);
         } else {
             $customerIds = self::parseIdList($request->input('customer_ids', []), $request->input('customer_id'));
             $customerNames = self::parseNameList($request->input('customer_names', []), $request->input('customer'));
             $salesman = trim((string) ($request->input('salesman', $request->input('agent', '')) ?? ''));
-            $groups = $this->buildPaidSalesOrderGroups($dateBounds, $customerIds, $customerNames, $salesman);
+            $groups = $this->buildPaidSalesOrderGroups($dateBounds, $customerIds, $customerNames, $salesman, $includeUnpaid);
         }
 
         $grandTotalAmount = 0.0;
+        $grandTotalPaid = 0.0;
+        $grandTotalBalance = 0.0;
         $grandTotalInvoices = 0;
 
         foreach ($groups as $group) {
             $grandTotalAmount += (float) ($group['total_amount'] ?? 0);
+            $grandTotalPaid += (float) ($group['total_paid'] ?? 0);
+            $grandTotalBalance += (float) ($group['total_balance'] ?? 0);
             $grandTotalInvoices += (int) ($group['total_invoices'] ?? 0);
         }
 
         return [
             'success' => true,
             'report_type' => $reportType,
+            'payment_status' => $paymentStatus,
+            'payment_status_label' => $paymentStatus === 'paid' ? 'PAID ONLY' : 'BOTH (PAID & UNPAID)',
             'report_title' => $reportType === 'purchase_order' ? 'PURCHASE ORDER REPORT' : 'SALES ORDER REPORT',
             'date_type' => $dateType,
             'date_type_label' => $dateTypeLabel,
             'date_value_label' => $dateValueLabel,
             'groups' => $groups,
             'grand_total_amount' => round($grandTotalAmount, 2),
+            'grand_total_paid' => round($grandTotalPaid, 2),
+            'grand_total_balance' => round($grandTotalBalance, 2),
             'grand_total_invoices' => $grandTotalInvoices,
         ];
     }
@@ -268,7 +280,8 @@ class PaidInvoiceReportController extends Controller
         array $dateBounds,
         array $customerIds,
         array $customerNames,
-        string $salesman
+        string $salesman,
+        bool $includeUnpaid = false
     ): array {
         $canonicalCustomers = $this->loadCustomerMasterMap();
         $canonicalCustomerNameToIds = self::buildCanonicalNameIndex($canonicalCustomers);
@@ -421,6 +434,7 @@ class PaidInvoiceReportController extends Controller
             string $invoice,
             string $resolvedSalesman,
             float $amount,
+            float $paid,
             int $sortId
         ) use (&$grouped, $resolveCustomerIdentity): void {
             $resolved = $resolveCustomerIdentity($customerId, $customerName);
@@ -440,6 +454,9 @@ class PaidInvoiceReportController extends Controller
                 'invoice' => $invoice !== '' ? $invoice : '---',
                 'salesman' => $resolvedSalesman !== '' ? $resolvedSalesman : 'Unassigned',
                 'amount' => round($amount, 2),
+                'paid' => round($paid, 2),
+                'balance' => 0.0,
+                'status' => 'PAID',
                 '_sort_id' => $sortId,
             ];
         };
@@ -574,6 +591,7 @@ class PaidInvoiceReportController extends Controller
                         $doc->invoice_no,
                         $resolvedSalesman,
                         $amount,
+                        $paid,
                         $sourceId
                     );
                 }
@@ -719,6 +737,7 @@ class PaidInvoiceReportController extends Controller
                         $invoiceDisplay,
                         $resolvedSalesman,
                         $amount,
+                        $paid,
                         $sortId
                     );
                 }
@@ -757,9 +776,24 @@ class PaidInvoiceReportController extends Controller
                     trim((string) ($row->invoice_no ?? '---')),
                     'Unassigned',
                     $amount,
+                    $paid,
                     3000000 + (int) ($row->id ?? 0)
                 );
             }
+        }
+
+        if ($includeUnpaid) {
+            $this->appendUnpaidSalesOrdersToGroups(
+                $dateBounds,
+                $grouped,
+                $matchesCustomer,
+                $matchesSalesman,
+                $resolveCustomerIdentity,
+                function () use (&$returnIndex, $ensureReturnsLoaded): array {
+                    $ensureReturnsLoaded();
+                    return $returnIndex ?? ['records' => [], 'keys' => []];
+                }
+            );
         }
 
         return self::finalizeSalesGroups($grouped);
@@ -774,7 +808,8 @@ class PaidInvoiceReportController extends Controller
     private function buildPaidPurchaseOrderGroups(
         array $dateBounds,
         array $supplierIds,
-        array $supplierNames
+        array $supplierNames,
+        bool $includeUnpaid = false
     ): array {
         $canonicalSuppliers = $this->loadSupplierMasterMap();
         $canonicalSupplierNameToIds = self::buildCanonicalNameIndex($canonicalSuppliers);
@@ -880,12 +915,25 @@ class PaidInvoiceReportController extends Controller
                 );
             }
 
+            if ($includeUnpaid) {
+                $this->appendUnpaidPurchaseOrdersToGroups(
+                    $dateBounds,
+                    $canonicalSuppliers,
+                    array_keys($selectedIds),
+                    true,
+                    $grouped
+                );
+            }
+
             return self::finalizePurchaseGroups($grouped);
         }
 
         $settlementsByPo = $this->loadPostedPoVoucherSettlements();
         if ($settlementsByPo === []) {
-            return [];
+            if ($includeUnpaid) {
+                $this->appendUnpaidPurchaseOrdersToGroups($dateBounds, $canonicalSuppliers, [], false, $grouped);
+            }
+            return self::finalizePurchaseGroups($grouped);
         }
 
         $poIds = array_keys($settlementsByPo);
@@ -918,6 +966,10 @@ class PaidInvoiceReportController extends Controller
                 $settlementsByPo,
                 $grouped
             );
+        }
+
+        if ($includeUnpaid) {
+            $this->appendUnpaidPurchaseOrdersToGroups($dateBounds, $canonicalSuppliers, [], false, $grouped);
         }
 
         return self::finalizePurchaseGroups($grouped);
@@ -997,8 +1049,471 @@ class PaidInvoiceReportController extends Controller
                 'date' => self::formatDisplayDate($rawDate),
                 'invoice' => $invoiceNo !== '' ? $invoiceNo : '---',
                 'amount' => round($amount, 2),
+                'paid' => round($paidEff, 2),
+                'balance' => 0.0,
+                'status' => 'PAID',
                 '_sort_id' => $poId,
             ];
+        }
+    }
+
+    /**
+     * Adds only documents that still have a balance, so fully paid rows from the
+     * existing paid-invoice passes are never duplicated.
+     *
+     * @param array{start:?string,end:?string} $dateBounds
+     * @param array<string,array{customer_id:int,customer_name:string,rows:array<int,array<string,mixed>>}> $grouped
+     * @param callable(int,string):bool $matchesCustomer
+     * @param callable(string):bool $matchesSalesman
+     * @param callable(int,string):array{group_key:string,customer_id:int,customer_name:string} $resolveCustomerIdentity
+     * @param callable():array{records:array<int,array<string,mixed>>,keys:array<string,int[]>} $getReturnIndex
+     */
+    private function appendUnpaidSalesOrdersToGroups(
+        array $dateBounds,
+        array &$grouped,
+        callable $matchesCustomer,
+        callable $matchesSalesman,
+        callable $resolveCustomerIdentity,
+        callable $getReturnIndex
+    ): void {
+        $returnIndex = $getReturnIndex();
+
+        $addRow = static function (
+            int $customerId,
+            string $customerName,
+            string $rawDate,
+            string $invoice,
+            string $resolvedSalesman,
+            float $amount,
+            float $paid,
+            float $balance,
+            string $status,
+            int $sortId
+        ) use (&$grouped, $resolveCustomerIdentity): void {
+            $resolved = $resolveCustomerIdentity($customerId, $customerName);
+            $groupKey = $resolved['group_key'];
+
+            if (!isset($grouped[$groupKey])) {
+                $grouped[$groupKey] = [
+                    'customer_id' => (int) $resolved['customer_id'],
+                    'customer_name' => (string) $resolved['customer_name'],
+                    'rows' => [],
+                ];
+            }
+
+            $grouped[$groupKey]['rows'][] = [
+                'raw_date' => $rawDate,
+                'date' => self::formatDisplayDate($rawDate),
+                'invoice' => $invoice !== '' ? $invoice : '---',
+                'salesman' => $resolvedSalesman !== '' ? $resolvedSalesman : 'Unassigned',
+                'amount' => round($amount, 2),
+                'paid' => round($paid, 2),
+                'balance' => round($balance, 2),
+                'status' => $status,
+                '_sort_id' => $sortId,
+            ];
+        };
+
+        // Local sales orders and consignment invoices with an outstanding balance.
+        foreach (['sales_order', 'consignment_invoice'] as $sourceType) {
+            $settlements = $this->loadPostedSettlementsBySourceType($sourceType);
+            $lastId = 0;
+
+            while (true) {
+                if ($sourceType === 'sales_order') {
+                    $query = DB::connection('sales')->table('sales_orders as so')
+                        ->leftJoin('sales_notes as sn', 'sn.id', '=', 'so.sales_note_id')
+                        ->where('so.id', '>', $lastId)
+                        ->where(function ($q) {
+                            $q->whereNull('so.order_number')
+                                ->orWhere('so.order_number', 'NOT LIKE', 'ONL-%');
+                        })
+                        ->whereRaw("UPPER(TRIM(COALESCE(so.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
+                        ->where('so.total_amount', '>', 0)
+                        ->select(
+                            'so.id as source_id',
+                            'so.customer_id',
+                            'so.customer_name',
+                            'so.total_amount as amount',
+                            'so.order_number as po_no',
+                            'so.invoice_numbers',
+                            'sn.sales_number as sales_note_no',
+                            'sn.net_total as sales_note_amount',
+                            DB::raw("COALESCE(NULLIF(sn.salesman, ''), 'Unassigned') as salesman"),
+                            DB::raw("COALESCE(NULLIF(so.created_at, '0000-00-00 00:00:00'), sn.order_date, so.waybill_date) as document_date")
+                        );
+                    self::applyDocumentDateBounds(
+                        $query,
+                        "COALESCE(NULLIF(so.created_at, '0000-00-00 00:00:00'), sn.order_date, so.waybill_date)",
+                        $dateBounds
+                    );
+                } else {
+                    $query = DB::connection('sales')->table('consignment_invoices as ci')
+                        ->leftJoin('sales_notes as sn', 'sn.id', '=', 'ci.sales_note_id')
+                        ->where('ci.id', '>', $lastId)
+                        ->whereRaw("UPPER(TRIM(COALESCE(ci.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
+                        ->where('ci.total_amount', '>', 0)
+                        ->select(
+                            'ci.id as source_id',
+                            'ci.customer_id',
+                            'ci.customer_name',
+                            'ci.total_amount as amount',
+                            'ci.invoice_number as po_no',
+                            DB::raw('ci.invoice_number as invoice_numbers'),
+                            DB::raw('NULL as sales_note_no'),
+                            DB::raw('0 as sales_note_amount'),
+                            DB::raw("COALESCE(NULLIF(sn.salesman, ''), 'Unassigned') as salesman"),
+                            DB::raw("COALESCE(NULLIF(ci.created_at, '0000-00-00 00:00:00'), sn.order_date, ci.waybill_date) as document_date")
+                        );
+                    self::applyDocumentDateBounds(
+                        $query,
+                        "COALESCE(NULLIF(ci.created_at, '0000-00-00 00:00:00'), sn.order_date, ci.waybill_date)",
+                        $dateBounds
+                    );
+                }
+
+                $docs = $query
+                    ->orderBy($sourceType === 'sales_order' ? 'so.id' : 'ci.id')
+                    ->limit(self::DOCUMENT_CHUNK_SIZE)
+                    ->get();
+
+                if ($docs->isEmpty()) {
+                    break;
+                }
+
+                $lastId = (int) $docs->last()->source_id;
+                $includeSalesNoteReturnKey = $sourceType === 'sales_order';
+
+                foreach ($docs as $doc) {
+                    $docCustomerId = (int) ($doc->customer_id ?? 0);
+                    $docCustomerName = (string) ($doc->customer_name ?? '');
+                    if ($docCustomerId <= 0 && trim($docCustomerName) === '') {
+                        continue;
+                    }
+                    if (!$matchesCustomer($docCustomerId, $docCustomerName)) {
+                        continue;
+                    }
+
+                    $resolvedSalesman = trim((string) ($doc->salesman ?? '')) ?: 'Unassigned';
+                    if (!$matchesSalesman($resolvedSalesman)) {
+                        continue;
+                    }
+
+                    $rawDate = self::normalizeDateString($doc->document_date ?? null);
+                    if (!self::matchesDocumentDate($rawDate, $dateBounds)) {
+                        continue;
+                    }
+
+                    $amount = (float) ($doc->amount ?? 0);
+                    if ($amount <= 0) {
+                        continue;
+                    }
+
+                    $sourceId = (int) $doc->source_id;
+                    $settlement = $settlements[$sourceId] ?? null;
+                    $paid = (float) ($settlement['paid'] ?? 0);
+                    $recordedAdjustment = (float) ($settlement['adjustment'] ?? 0);
+
+                    $invoiceValues = self::parseInvoiceValues($doc->invoice_numbers ?? null, (string) ($doc->po_no ?? ''));
+                    $invoiceNo = $invoiceValues !== [] ? implode(', ', $invoiceValues) : (string) ($doc->po_no ?? '');
+                    $doc->invoice_no = $invoiceNo;
+                    $doc->norm_invoice = self::normalizeInvoiceKey($invoiceNo);
+
+                    $returned = self::sumDocumentReturns(
+                        $doc,
+                        $returnIndex['records'],
+                        $returnIndex['keys'],
+                        $includeSalesNoteReturnKey,
+                        false
+                    );
+                    $salesNoteAmount = $includeSalesNoteReturnKey ? (float) ($doc->sales_note_amount ?? 0) : 0.0;
+
+                    $dueAmount = self::computeDueAmount(
+                        $amount,
+                        $paid,
+                        $returned,
+                        $recordedAdjustment,
+                        $salesNoteAmount,
+                        true
+                    );
+
+                    if ($dueAmount <= 0.005) {
+                        continue;
+                    }
+
+                    $addRow(
+                        $docCustomerId,
+                        $docCustomerName,
+                        $rawDate ?? '',
+                        $invoiceNo,
+                        $resolvedSalesman,
+                        $amount,
+                        $paid,
+                        $dueAmount,
+                        $paid > 0.005 ? 'PARTIAL' : 'UNPAID',
+                        ($sourceType === 'sales_order' ? 4000000 : 5000000) + $sourceId
+                    );
+                }
+            }
+        }
+
+        // Online ONL-% orders with no settled amount still owe their full balance.
+        $onlineSettlements = $this->loadOnlineSettlementRows();
+        $lastId = 0;
+
+        while (true) {
+            $query = DB::connection('sales')->table('sales_orders as so')
+                ->leftJoin('sales_notes as sn', 'sn.id', '=', 'so.sales_note_id')
+                ->where('so.order_number', 'LIKE', 'ONL-%')
+                ->where('so.id', '>', $lastId)
+                ->whereRaw("UPPER(TRIM(COALESCE(so.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')")
+                ->where('so.total_amount', '>', 0)
+                ->select(
+                    'so.id as source_id',
+                    'so.order_number',
+                    'so.invoice_numbers',
+                    'so.customer_id',
+                    'so.customer_name',
+                    'so.total_amount as amount',
+                    DB::raw("COALESCE(NULLIF(sn.salesman, ''), 'Unassigned') as salesman"),
+                    DB::raw("COALESCE(NULLIF(so.created_at, '0000-00-00 00:00:00'), sn.order_date, so.waybill_date) as document_date")
+                );
+            self::applyDocumentDateBounds(
+                $query,
+                "COALESCE(NULLIF(so.created_at, '0000-00-00 00:00:00'), sn.order_date, so.waybill_date)",
+                $dateBounds
+            );
+
+            $docs = $query->orderBy('so.id')->limit(self::DOCUMENT_CHUNK_SIZE)->get();
+            if ($docs->isEmpty()) {
+                break;
+            }
+
+            $lastId = (int) $docs->last()->source_id;
+
+            foreach ($docs as $doc) {
+                if (!preg_match('/^ONL-(\d+)-/', (string) ($doc->order_number ?? ''), $matches)) {
+                    continue;
+                }
+
+                $docCustomerId = (int) ($doc->customer_id ?? 0);
+                $docCustomerName = (string) ($doc->customer_name ?? '');
+                if ($docCustomerId <= 0 && trim($docCustomerName) === '') {
+                    continue;
+                }
+                if (!$matchesCustomer($docCustomerId, $docCustomerName)) {
+                    continue;
+                }
+
+                $resolvedSalesman = trim((string) ($doc->salesman ?? '')) ?: 'Unassigned';
+                if (!$matchesSalesman($resolvedSalesman)) {
+                    continue;
+                }
+
+                $rawDate = self::normalizeDateString($doc->document_date ?? null);
+                if (!self::matchesDocumentDate($rawDate, $dateBounds)) {
+                    continue;
+                }
+
+                $amount = (float) ($doc->amount ?? 0);
+                if ($amount <= 0) {
+                    continue;
+                }
+
+                $reportId = (int) $matches[1];
+                $invoiceValues = self::parseInvoiceValues($doc->invoice_numbers ?? null, (string) ($doc->order_number ?? ''));
+                $invoiceNo = $invoiceValues !== [] ? implode(', ', $invoiceValues) : (string) ($doc->order_number ?? '');
+
+                $paid = 0.0;
+                $recordedAdjustment = 0.0;
+                foreach ($invoiceValues as $invoiceValue) {
+                    $settlementKey = $reportId . ':' . self::normalizeInvoiceKey((string) $invoiceValue);
+                    if (!isset($onlineSettlements[$settlementKey])) {
+                        continue;
+                    }
+                    $paid += (float) ($onlineSettlements[$settlementKey]['paid'] ?? 0);
+                    $recordedAdjustment += (float) ($onlineSettlements[$settlementKey]['adjustment'] ?? 0);
+                }
+
+                $pseudoDoc = (object) [
+                    'customer_id' => $docCustomerId,
+                    'invoice_no' => $invoiceNo,
+                    'norm_invoice' => self::normalizeInvoiceKey($invoiceNo),
+                    'po_no' => $invoiceNo,
+                    'sales_note_no' => null,
+                ];
+
+                $returned = self::sumDocumentReturns(
+                    $pseudoDoc,
+                    $returnIndex['records'],
+                    $returnIndex['keys'],
+                    false,
+                    true
+                );
+
+                $dueAmount = self::computeDueAmount(
+                    $amount,
+                    $paid,
+                    $returned,
+                    $recordedAdjustment,
+                    0.0,
+                    false
+                );
+
+                if ($dueAmount <= 0.005) {
+                    continue;
+                }
+
+                $addRow(
+                    $docCustomerId,
+                    $docCustomerName,
+                    $rawDate ?? '',
+                    $invoiceNo,
+                    $resolvedSalesman,
+                    $amount,
+                    $paid,
+                    $dueAmount,
+                    $paid > 0.005 ? 'PARTIAL' : 'UNPAID',
+                    6000000 + (int) $doc->source_id
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array{start:?string,end:?string} $dateBounds
+     * @param array<int,string> $canonicalSuppliers
+     * @param int[] $selectedIds
+     * @param array<int,array{supplier_id:int,supplier_name:string,rows:array<int,array<string,mixed>>}> $grouped
+     */
+    private function appendUnpaidPurchaseOrdersToGroups(
+        array $dateBounds,
+        array $canonicalSuppliers,
+        array $selectedIds,
+        bool $hasSupplierFilter,
+        array &$grouped
+    ): void {
+        if ($hasSupplierFilter && $selectedIds === []) {
+            return;
+        }
+
+        $lastId = 0;
+
+        while (true) {
+            $query = DB::connection('purchase')->table('purchase_orders as po')
+                ->where('po.id', '>', $lastId)
+                ->where('po.supplier_id', '>', 0)
+                ->whereRaw("UPPER(TRIM(COALESCE(po.status, ''))) NOT IN ('CANCELLED', 'CANCELED', 'VOID')");
+
+            if ($hasSupplierFilter) {
+                $query->whereIn('po.supplier_id', $selectedIds);
+            }
+
+            self::applyDocumentDateBounds(
+                $query,
+                "COALESCE(NULLIF(po.date, '0000-00-00'), po.created_at)",
+                $dateBounds
+            );
+
+            $orders = $query
+                ->orderBy('po.id')
+                ->limit(self::DOCUMENT_CHUNK_SIZE)
+                ->get([
+                    'po.id',
+                    'po.po_number',
+                    'po.supplier_invoice_number',
+                    'po.supplier_id',
+                    'po.date',
+                    'po.total_amount',
+                    'po.actual_total_amount',
+                    'po.created_at',
+                ]);
+
+            if ($orders->isEmpty()) {
+                break;
+            }
+
+            $lastId = (int) $orders->last()->id;
+            $batchPoIds = $orders->pluck('id')->map(fn ($id) => (int) $id)->all();
+            $settlementsByPo = $this->loadPostedPoVoucherSettlements($batchPoIds);
+            $suddenReturns = $this->loadPoSuddenReturns($batchPoIds);
+            $purchaseReturns = $this->loadPoPurchaseReturns($batchPoIds);
+            $itemTotals = null;
+
+            foreach ($orders as $order) {
+                $poId = (int) $order->id;
+                $supplierId = (int) $order->supplier_id;
+                $supplierName = trim((string) ($canonicalSuppliers[$supplierId] ?? ('Supplier #' . $supplierId)));
+
+                $rawDate = self::normalizeDateString($order->date ?? null)
+                    ?? self::normalizeDateString($order->created_at ?? null);
+                if (!self::matchesDocumentDate($rawDate, $dateBounds)) {
+                    continue;
+                }
+
+                $actualAmount = (float) ($order->actual_total_amount ?? 0);
+                $totalAmount = (float) ($order->total_amount ?? 0);
+                $amount = $actualAmount > 0 ? $actualAmount : $totalAmount;
+                if ($amount <= 0) {
+                    if ($itemTotals === null) {
+                        $itemTotals = $this->loadPoItemTotals($batchPoIds);
+                    }
+                    $amount = (float) ($itemTotals[$poId] ?? 0);
+                }
+                if ($amount <= 0) {
+                    continue;
+                }
+
+                $paid = (float) ($settlementsByPo[$poId] ?? 0);
+                $srAmt = (float) ($suddenReturns[$poId] ?? 0);
+                $prAmt = (float) ($purchaseReturns[$poId] ?? 0);
+                $dueAmount = max($amount - $paid - $srAmt - $prAmt, 0.0);
+
+                if ($dueAmount <= 0.005) {
+                    continue;
+                }
+
+                $invoiceNo = trim((string) ($order->supplier_invoice_number ?: ''));
+                if ($invoiceNo === '') {
+                    $invoiceNo = trim((string) ($order->po_number ?: '---'));
+                }
+
+                if (!isset($grouped[$supplierId])) {
+                    $grouped[$supplierId] = [
+                        'supplier_id' => $supplierId,
+                        'supplier_name' => $supplierName,
+                        'rows' => [],
+                    ];
+                }
+
+                $grouped[$supplierId]['rows'][] = [
+                    'raw_date' => $rawDate ?? '',
+                    'date' => self::formatDisplayDate($rawDate),
+                    'invoice' => $invoiceNo !== '' ? $invoiceNo : '---',
+                    'amount' => round($amount, 2),
+                    'paid' => round($paid, 2),
+                    'balance' => round($dueAmount, 2),
+                    'status' => $paid > 0.005 ? 'PARTIAL' : 'UNPAID',
+                    '_sort_id' => $poId,
+                ];
+            }
+        }
+    }
+
+    /**
+     * @param array{start:?string,end:?string} $dateBounds
+     */
+    private static function applyDocumentDateBounds($query, string $dateExpression, array $dateBounds): void
+    {
+        $start = $dateBounds['start'] ?? null;
+        $end = $dateBounds['end'] ?? null;
+
+        if ($start !== null && $end !== null) {
+            $query->whereRaw("DATE({$dateExpression}) BETWEEN ? AND ?", [$start, $end]);
+        } elseif ($start !== null) {
+            $query->whereRaw("DATE({$dateExpression}) >= ?", [$start]);
+        } elseif ($end !== null) {
+            $query->whereRaw("DATE({$dateExpression}) <= ?", [$end]);
         }
     }
 
@@ -1552,6 +2067,13 @@ class PaidInvoiceReportController extends Controller
         return 'sales_order';
     }
 
+    public static function normalizePaymentStatus(string $raw): string
+    {
+        $clean = strtolower(trim($raw));
+
+        return in_array($clean, ['paid', 'paid_only', 'paid-only'], true) ? 'paid' : 'both';
+    }
+
     public static function normalizeDateType(string $raw): string
     {
         $clean = strtolower(trim($raw));
@@ -1979,20 +2501,33 @@ class PaidInvoiceReportController extends Controller
             });
 
             $totalAmount = 0.0;
+            $totalPaid = 0.0;
+            $totalBalance = 0.0;
             $cleanRows = [];
             foreach ($group['rows'] as $row) {
+                $status = strtoupper(trim((string) ($row['status'] ?? 'PAID')));
+                $paid = (float) ($row['paid'] ?? ($status === 'PAID' ? (float) $row['amount'] : 0.0));
+                $balance = (float) ($row['balance'] ?? 0.0);
+
                 $totalAmount += (float) $row['amount'];
+                $totalPaid += $paid;
+                $totalBalance += $balance;
                 $cleanRows[] = [
                     'raw_date' => $row['raw_date'],
                     'date' => $row['date'],
                     'invoice' => $row['invoice'],
                     'salesman' => $row['salesman'],
                     'amount' => round((float) $row['amount'], 2),
+                    'paid' => round($paid, 2),
+                    'balance' => round($balance, 2),
+                    'status' => $status,
                 ];
             }
 
             $group['rows'] = $cleanRows;
             $group['total_amount'] = round($totalAmount, 2);
+            $group['total_paid'] = round($totalPaid, 2);
+            $group['total_balance'] = round($totalBalance, 2);
             $group['total_invoices'] = count($cleanRows);
         }
         unset($group);
@@ -2021,19 +2556,32 @@ class PaidInvoiceReportController extends Controller
             });
 
             $totalAmount = 0.0;
+            $totalPaid = 0.0;
+            $totalBalance = 0.0;
             $cleanRows = [];
             foreach ($group['rows'] as $row) {
+                $status = strtoupper(trim((string) ($row['status'] ?? 'PAID')));
+                $paid = (float) ($row['paid'] ?? ($status === 'PAID' ? (float) $row['amount'] : 0.0));
+                $balance = (float) ($row['balance'] ?? 0.0);
+
                 $totalAmount += (float) $row['amount'];
+                $totalPaid += $paid;
+                $totalBalance += $balance;
                 $cleanRows[] = [
                     'raw_date' => $row['raw_date'],
                     'date' => $row['date'],
                     'invoice' => $row['invoice'],
                     'amount' => round((float) $row['amount'], 2),
+                    'paid' => round($paid, 2),
+                    'balance' => round($balance, 2),
+                    'status' => $status,
                 ];
             }
 
             $group['rows'] = $cleanRows;
             $group['total_amount'] = round($totalAmount, 2);
+            $group['total_paid'] = round($totalPaid, 2);
+            $group['total_balance'] = round($totalBalance, 2);
             $group['total_invoices'] = count($cleanRows);
         }
         unset($group);

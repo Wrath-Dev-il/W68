@@ -5,12 +5,13 @@
     $defaultFromDate = $manilaNow->copy()->startOfMonth()->format('Y-m-d');
 @endphp
 
+{{-- W68_PAID_UNPAID_REPORT_TYPE_20261212 --}}
 <div id="page-paid-invoice-report" class="pir-page space-y-6">
     <!-- Title Card -->
     <div class="pir-card no-print">
-        <p class="pir-header-eyebrow">Paid Invoices Report</p>
-        <h2 class="pir-header-title">Sales Order &amp; Purchase Order Paid Report</h2>
-        <p class="pir-header-subtitle">Generate, print, and export already-paid invoices for Customers and Suppliers.</p>
+        <p class="pir-header-eyebrow">Orders Report</p>
+        <h2 class="pir-header-title">Sales Order &amp; Purchase Order Report</h2>
+        <p class="pir-header-subtitle">Generate, print, and export paid, partially paid, or unpaid invoices for Customers and Suppliers.</p>
     </div>
 
     <!-- Filters Card -->
@@ -19,10 +20,10 @@
 
         <form id="pir-filter-form" autocomplete="off" onsubmit="return false;">
             <div class="pir-form-grid">
-                <!-- Report Type Radio Buttons -->
+                <!-- Order Type Radio Buttons -->
                 <div class="pir-col-6">
-                    <label class="pir-label" style="margin-bottom: 8px;">Report Type</label>
-                    <div class="pir-radio-group" role="radiogroup" aria-label="Report Type">
+                    <label class="pir-label" style="margin-bottom: 8px;">Order Type</label>
+                    <div class="pir-radio-group" role="radiogroup" aria-label="Order Type">
                         <label class="pir-radio-card is-active" data-radio-card="sales_order">
                             <input type="radio" name="pir_report_type" value="sales_order" checked>
                             <span>SALES ORDER</span>
@@ -31,6 +32,14 @@
                             <input type="radio" name="pir_report_type" value="purchase_order">
                             <span>PURCHASE ORDER</span>
                         </label>
+                    </div>
+
+                    <div style="margin-top: 12px;">
+                        <label for="pir-payment-status" class="pir-label" style="margin-bottom: 8px;">Report Type</label>
+                        <select id="pir-payment-status" class="pir-control">
+                            <option value="both" selected>Both (Unpaid &amp; Paid)</option>
+                            <option value="paid">Paid Only</option>
+                        </select>
                     </div>
                 </div>
 

@@ -12,6 +12,7 @@ use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 
+// W68_PAID_UNPAID_REPORT_TYPE_20261212
 class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
 {
     private array $report;
@@ -42,13 +43,19 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
     public function array(): array
     {
         $isPurchase = ($this->report['report_type'] ?? 'sales_order') === 'purchase_order';
-        $colCount = $isPurchase ? 3 : 4;
+        $colCount = $isPurchase ? 5 : 6;
+        $paymentStatus = ($this->report['payment_status'] ?? 'both') === 'paid' ? 'paid' : 'both';
 
-        $title = $isPurchase ? 'PURCHASE ORDER REPORT' : 'SALES ORDER REPORT';
+        $title = (string) ($this->report['report_title'] ?? ($isPurchase ? 'PURCHASE ORDER REPORT' : 'SALES ORDER REPORT'));
+        $paymentStatusLabel = trim((string) ($this->report['payment_status_label']
+            ?? ($paymentStatus === 'paid' ? 'PAID ONLY' : 'BOTH (PAID & UNPAID)')));
         $dateLine = trim((string) ($this->report['date_type_label'] ?? 'ANNUAL'));
         $dateVal = trim((string) ($this->report['date_value_label'] ?? ''));
         if ($dateVal !== '') {
             $dateLine .= ' : ' . $dateVal;
+        }
+        if ($paymentStatusLabel !== '') {
+            $dateLine .= '  |  ' . $paymentStatusLabel;
         }
 
         $rows = [];
@@ -59,7 +66,10 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
         $groups = is_array($this->report['groups'] ?? null) ? $this->report['groups'] : [];
 
         if ($groups === []) {
-            $rows[] = self::padRow(['No paid invoices found for the selected filters.'], $colCount);
+            $emptyText = $paymentStatus === 'paid'
+                ? 'No paid invoices found for the selected filters.'
+                : 'No paid, partially paid, or unpaid orders found for the selected filters.';
+            $rows[] = self::padRow([$emptyText], $colCount);
             return $rows;
         }
 
@@ -73,31 +83,33 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
                 ? (string) ($group['supplier_name'] ?? 'Unknown Supplier')
                 : (string) ($group['customer_name'] ?? 'Unknown Customer');
             $totalAmount = round((float) ($group['total_amount'] ?? 0), 2);
+            $totalPaid = round((float) ($group['total_paid'] ?? 0), 2);
+            $totalBalance = round((float) ($group['total_balance'] ?? 0), 2);
             $totalInvoices = (int) ($group['total_invoices'] ?? count($group['rows'] ?? []));
 
             // Customer / Supplier Header Block
             $metaRow1 = count($rows) + 1;
             $this->metaHeaderRows[$metaRow1] = 'entity';
             if ($isPurchase) {
-                $rows[] = [$nameLabel, $entityName, 'TOTAL INVOICE: ' . $totalInvoices];
+                $rows[] = self::padRow([$nameLabel, $entityName, 'TOTAL INVOICE: ' . $totalInvoices], $colCount);
             } else {
-                $rows[] = [$nameLabel, $entityName, 'TOTAL INVOICE:', $totalInvoices];
+                $rows[] = self::padRow([$nameLabel, $entityName, 'TOTAL INVOICE:', $totalInvoices], $colCount);
             }
 
             $metaRow2 = count($rows) + 1;
             $this->metaHeaderRows[$metaRow2] = 'total';
-            if ($isPurchase) {
-                $rows[] = ['Total Amount', $totalAmount, ''];
-            } else {
-                $rows[] = ['Total Amount', $totalAmount, '', ''];
-            }
+            $rows[] = self::padRow(['Total Amount', $totalAmount], $colCount);
+
+            $metaRow3 = count($rows) + 1;
+            $this->metaHeaderRows[$metaRow3] = 'paid-total';
+            $rows[] = self::padRow(['Total Paid', $totalPaid, 'Balance', $totalBalance], $colCount);
 
             // Table Columns Header
             $tableHeaderRowNum = count($rows) + 1;
             $this->tableHeaderRows[] = $tableHeaderRowNum;
             $rows[] = $isPurchase
-                ? ['date', 'invoice', 'AMOUNT']
-                : ['date', 'invoice', 'salesman', 'AMOUNT'];
+                ? ['date', 'invoice', 'AMOUNT', 'BALANCE', 'STATUS']
+                : ['date', 'invoice', 'salesman', 'AMOUNT', 'BALANCE', 'STATUS'];
 
             // Invoice Rows
             foreach ((array) ($group['rows'] ?? []) as $item) {
@@ -109,6 +121,8 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
                         (string) ($item['date'] ?? '---'),
                         (string) ($item['invoice'] ?? '---'),
                         round((float) ($item['amount'] ?? 0), 2),
+                        round((float) ($item['balance'] ?? 0), 2),
+                        strtoupper((string) ($item['status'] ?? 'PAID')),
                     ];
                 } else {
                     $rows[] = [
@@ -116,6 +130,8 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
                         (string) ($item['invoice'] ?? '---'),
                         (string) ($item['salesman'] ?? 'Unassigned'),
                         round((float) ($item['amount'] ?? 0), 2),
+                        round((float) ($item['balance'] ?? 0), 2),
+                        strtoupper((string) ($item['status'] ?? 'PAID')),
                     ];
                 }
             }
@@ -125,12 +141,14 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
         $rows[] = self::padRow([], $colCount);
         $this->grandTotalRow = count($rows) + 1;
         $grandAmount = round((float) ($this->report['grand_total_amount'] ?? 0), 2);
+        $grandPaid = round((float) ($this->report['grand_total_paid'] ?? 0), 2);
+        $grandBalance = round((float) ($this->report['grand_total_balance'] ?? 0), 2);
         $grandInvoices = (int) ($this->report['grand_total_invoices'] ?? 0);
 
         if ($isPurchase) {
-            $rows[] = ['GRAND TOTAL', 'Total Invoices: ' . $grandInvoices, $grandAmount];
+            $rows[] = ['GRAND TOTAL', 'Total Invoices: ' . $grandInvoices, $grandAmount, $grandBalance, ''];
         } else {
-            $rows[] = ['GRAND TOTAL', '', 'Total Invoices: ' . $grandInvoices, $grandAmount];
+            $rows[] = ['GRAND TOTAL', '', 'Total Invoices: ' . $grandInvoices, $grandAmount, $grandBalance, ''];
         }
 
         return $rows;
@@ -142,8 +160,9 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
             AfterSheet::class => function (AfterSheet $event): void {
                 $sheet = $event->sheet->getDelegate();
                 $isPurchase = ($this->report['report_type'] ?? 'sales_order') === 'purchase_order';
-                $lastCol = $isPurchase ? 'C' : 'D';
-                $amountCol = $lastCol;
+                $lastCol = $isPurchase ? 'E' : 'F';
+                $amountCol = $isPurchase ? 'C' : 'D';
+                $balanceCol = $isPurchase ? 'D' : 'E';
 
                 // Report Title Banner
                 $sheet->mergeCells("A1:{$lastCol}1");
@@ -187,6 +206,14 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
                         $sheet->getStyle("B{$rowNum}")->getAlignment()
                             ->setHorizontal(Alignment::HORIZONTAL_LEFT);
                     }
+                    if ($kind === 'paid-total') {
+                        foreach (['B', 'D'] as $paidBalanceCol) {
+                            $sheet->getStyle("{$paidBalanceCol}{$rowNum}")->getNumberFormat()
+                                ->setFormatCode(NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED2);
+                            $sheet->getStyle("{$paidBalanceCol}{$rowNum}")->getAlignment()
+                                ->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                        }
+                    }
                     if ($kind === 'entity' && !$isPurchase) {
                         $sheet->getStyle("D{$rowNum}")->getAlignment()
                             ->setHorizontal(Alignment::HORIZONTAL_RIGHT);
@@ -212,8 +239,10 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
                             ],
                         ],
                     ]);
-                    $sheet->getStyle("{$amountCol}{$rowNum}")->getAlignment()
-                        ->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                    foreach ([$amountCol, $balanceCol] as $numCol) {
+                        $sheet->getStyle("{$numCol}{$rowNum}")->getAlignment()
+                            ->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                    }
                     $sheet->getRowDimension($rowNum)->setRowHeight(20);
                 }
 
@@ -227,10 +256,12 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
                             ],
                         ],
                     ]);
-                    $sheet->getStyle("{$amountCol}{$rowNum}")->getNumberFormat()
-                        ->setFormatCode(NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED2);
-                    $sheet->getStyle("{$amountCol}{$rowNum}")->getAlignment()
-                        ->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                    foreach ([$amountCol, $balanceCol] as $numCol) {
+                        $sheet->getStyle("{$numCol}{$rowNum}")->getNumberFormat()
+                            ->setFormatCode(NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED2);
+                        $sheet->getStyle("{$numCol}{$rowNum}")->getAlignment()
+                            ->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                    }
                 }
 
                 // Grand total row
@@ -249,17 +280,19 @@ class PaidInvoiceReportExport implements FromArray, WithEvents, WithTitle
                             ],
                         ],
                     ]);
-                    $sheet->getStyle("{$amountCol}{$r}")->getNumberFormat()
-                        ->setFormatCode(NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED2);
-                    $sheet->getStyle("{$amountCol}{$r}")->getAlignment()
-                        ->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                    foreach ([$amountCol, $balanceCol] as $numCol) {
+                        $sheet->getStyle("{$numCol}{$r}")->getNumberFormat()
+                            ->setFormatCode(NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED2);
+                        $sheet->getStyle("{$numCol}{$r}")->getAlignment()
+                            ->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                    }
                     $sheet->getRowDimension($r)->setRowHeight(22);
                 }
 
                 // Column widths
                 $colWidths = $isPurchase
-                    ? [1 => 18, 2 => 36, 3 => 20]
-                    : [1 => 18, 2 => 26, 3 => 26, 4 => 20];
+                    ? [1 => 18, 2 => 36, 3 => 18, 4 => 18, 5 => 14]
+                    : [1 => 18, 2 => 26, 3 => 24, 4 => 18, 5 => 18, 6 => 14];
 
                 foreach ($colWidths as $colIdx => $width) {
                     $colLetter = Coordinate::stringFromColumnIndex($colIdx);

@@ -1,6 +1,8 @@
 (function (globalScope) {
     'use strict';
 
+    // W68_PAID_UNPAID_REPORT_TYPE_20261212
+
     function escapeHtml(value) {
         return String(value == null ? '' : value)
             .replace(/&/g, '&amp;')
@@ -45,7 +47,13 @@
         var title = data.report_title || (isPurchase ? 'PURCHASE ORDER REPORT' : 'SALES ORDER REPORT');
         var dateLabel = String(data.date_type_label || 'ANNUAL');
         var dateVal = String(data.date_value_label || '');
-        var subtitle = dateVal ? (dateLabel + ' : ' + dateVal) : dateLabel;
+        var paymentStatus = data.payment_status === 'paid' ? 'paid' : 'both';
+        var paymentStatusLabel = String(
+            data.payment_status_label
+            || (paymentStatus === 'paid' ? 'PAID ONLY' : 'BOTH (PAID & UNPAID)')
+        );
+        var baseSubtitle = dateVal ? (dateLabel + ' : ' + dateVal) : dateLabel;
+        var subtitle = baseSubtitle + '  |  ' + paymentStatusLabel;
         var groups = Array.isArray(data.groups) ? data.groups : [];
 
         var html = [];
@@ -56,7 +64,10 @@
         html.push('</div>');
 
         if (groups.length === 0) {
-            html.push('<div class="pir-empty-state">No paid invoices found for the selected filters.</div>');
+            var emptyText = paymentStatus === 'paid'
+                ? 'No paid invoices found for the selected filters.'
+                : 'No paid, partially paid, or unpaid orders found for the selected filters.';
+            html.push('<div class="pir-empty-state">' + escapeHtml(emptyText) + '</div>');
             html.push('</div>');
             return html.join('');
         }
@@ -67,6 +78,8 @@
                 ? (group.supplier_name || 'Unknown Supplier')
                 : (group.customer_name || 'Unknown Customer');
             var totalAmount = formatMoney(group.total_amount || 0);
+            var totalPaid = formatMoney(group.total_paid || 0);
+            var totalBalance = formatMoney(group.total_balance || 0);
             var totalInvoices = formatCount(group.total_invoices || 0);
             var rows = Array.isArray(group.rows) ? group.rows : [];
 
@@ -74,6 +87,8 @@
             html.push('<div class="pir-group-meta">');
             html.push('<div class="pir-group-meta-line"><span><span class="pir-group-meta-label">' + escapeHtml(entityLabel) + '</span> <span class="pir-group-meta-value">' + escapeHtml(entityName) + '</span></span></div>');
             html.push('<div class="pir-group-meta-line"><span><span class="pir-group-meta-label">Total Amount:</span> <span class="pir-group-meta-value">' + escapeHtml(totalAmount) + '</span></span></div>');
+            html.push('<div class="pir-group-meta-line"><span><span class="pir-group-meta-label">Total Paid:</span> <span class="pir-group-meta-value">' + escapeHtml(totalPaid) + '</span></span></div>');
+            html.push('<div class="pir-group-meta-line"><span><span class="pir-group-meta-label">Total Balance:</span> <span class="pir-group-meta-value">' + escapeHtml(totalBalance) + '</span></span></div>');
             html.push('<div class="pir-group-meta-line"><span><span class="pir-group-meta-label">TOTAL INVOICE:</span> <span class="pir-group-meta-value">' + escapeHtml(totalInvoices) + '</span></span></div>');
             html.push('</div>');
 
@@ -85,6 +100,8 @@
                 html.push('<th>salesman</th>');
             }
             html.push('<th class="pir-num">AMOUNT</th>');
+            html.push('<th class="pir-num">BALANCE</th>');
+            html.push('<th>STATUS</th>');
             html.push('</tr></thead>');
             html.push('<tbody>');
 
@@ -96,6 +113,8 @@
                     html.push('<td>' + escapeHtml(row.salesman || 'Unassigned') + '</td>');
                 }
                 html.push('<td class="pir-num">' + escapeHtml(formatMoney(row.amount || 0)) + '</td>');
+                html.push('<td class="pir-num">' + escapeHtml(formatMoney(row.balance || 0)) + '</td>');
+                html.push('<td>' + escapeHtml(String(row.status || 'PAID').toUpperCase()) + '</td>');
                 html.push('</tr>');
             });
 
@@ -107,6 +126,8 @@
         html.push('<div class="pir-grand-total">');
         html.push('<span>OVERALL TOTAL INVOICE: ' + escapeHtml(formatCount(data.grand_total_invoices || 0)) + '</span>');
         html.push('<span>OVERALL TOTAL AMOUNT: ' + escapeHtml(formatMoney(data.grand_total_amount || 0)) + '</span>');
+        html.push('<span>OVERALL TOTAL PAID: ' + escapeHtml(formatMoney(data.grand_total_paid || 0)) + '</span>');
+        html.push('<span>OVERALL TOTAL BALANCE: ' + escapeHtml(formatMoney(data.grand_total_balance || 0)) + '</span>');
         html.push('</div>');
         html.push('</div>');
 
@@ -133,6 +154,7 @@
 
         var previewContainer = doc.getElementById('pir-preview-container');
         var statusBanner = doc.getElementById('pir-status-banner');
+        var paymentStatusSelect = doc.getElementById('pir-payment-status');
         var dateTypeSelect = doc.getElementById('pir-date-type');
         var wrapAnnual = doc.getElementById('pir-wrap-annual');
         var wrapFromTo = doc.getElementById('pir-wrap-from-to');
@@ -736,6 +758,7 @@
             var dateType = dateTypeSelect ? dateTypeSelect.value : 'annual';
             var payload = {
                 report_type: reportType,
+                payment_status: paymentStatusSelect ? paymentStatusSelect.value : 'both',
                 date_type: dateType,
                 date: '',
                 date_from: '',
@@ -854,12 +877,20 @@
                 updateRenderedReport(data);
 
                 var totalInv = Number(data.grand_total_invoices || 0);
-                setStatus(
-                    'info',
-                    totalInv > 0
-                        ? ('Loaded ' + formatCount(totalInv) + ' paid invoice(s) totaling ' + formatMoney(data.grand_total_amount || 0) + '.')
-                        : 'No paid invoices found for the selected filters.'
-                );
+                var isPaidOnly = data.payment_status === 'paid';
+                var totalAmount = formatMoney(data.grand_total_amount || 0);
+                var totalBalance = formatMoney(data.grand_total_balance || 0);
+                var statusMessage;
+                if (totalInv > 0) {
+                    statusMessage = isPaidOnly
+                        ? ('Loaded ' + formatCount(totalInv) + ' paid invoice(s) totaling ' + totalAmount + '.')
+                        : ('Loaded ' + formatCount(totalInv) + ' order(s) totaling ' + totalAmount + '; outstanding balance ' + totalBalance + '.');
+                } else {
+                    statusMessage = isPaidOnly
+                        ? 'No paid invoices found for the selected filters.'
+                        : 'No paid, partially paid, or unpaid orders found for the selected filters.';
+                }
+                setStatus('info', statusMessage);
 
                 if (shouldPrint) {
                     setTimeout(function () {
@@ -918,9 +949,13 @@
                 }
 
                 var blob = await response.blob();
-                var defaultName = payload.report_type === 'purchase_order'
-                    ? 'purchase-order-paid-report.xlsx'
-                    : 'sales-order-paid-report.xlsx';
+                var isPaidOnlyExport = payload.payment_status === 'paid';
+                var defaultName;
+                if (payload.report_type === 'purchase_order') {
+                    defaultName = isPaidOnlyExport ? 'purchase-order-paid-report.xlsx' : 'purchase-order-report.xlsx';
+                } else {
+                    defaultName = isPaidOnlyExport ? 'sales-order-paid-report.xlsx' : 'sales-order-report.xlsx';
+                }
                 var filename = parseFilenameFromDisposition(response.headers.get('content-disposition'), defaultName);
 
                 var urlCreator = globalScope.URL || globalScope.webkitURL;
