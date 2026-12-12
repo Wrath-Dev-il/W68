@@ -10,6 +10,7 @@ use Throwable;
 class RestoreAse0k72aAdjustment extends Command
 {
     // W68_RESTORE_ASE0K72A_ADJUSTMENT_20261212
+    // W68_RESTORE_ASE0K72A_ADJUSTMENT_V2_ANCHOR86_20261212
 
     private const PRODUCT_ID = 2394; // ASE-0K72A / 0K72A-32-240
 
@@ -18,6 +19,12 @@ class RestoreAse0k72aAdjustment extends Command
     private const TRANSACTION_NUMBER = 'ADJ-ASE-0K72A / 0K72A-32-240-20260909162443';
 
     private const QUANTITY_OUT = 78;
+
+    // Balance before the adjustment per the Dec 8 backup (86). On production the
+    // previous row's stored balance_stock is 66 because the +20 opening offset
+    // present in the Dec 8 backup was lost — anchoring at 86 gives the
+    // user-confirmed physical stock: adjustment OUT 78 leaves 8 pcs.
+    private const ANCHOR_BALANCE_BEFORE_ADJUSTMENT = 86;
 
     protected $signature = 'ledger:restore-ase0k72a-adjustment
         {--apply : Actually insert/recalculate (default is dry-run)}';
@@ -55,12 +62,19 @@ class RestoreAse0k72aAdjustment extends Command
             return self::FAILURE;
         }
 
-        $startingBalance = (int) $previous->balance_stock;
+        $startingBalance = self::ANCHOR_BALANCE_BEFORE_ADJUSTMENT;
+        $storedPreviousBalance = (int) $previous->balance_stock;
 
         $this->info('Restore deleted ASE-0K72A adjustment (product_id '.self::PRODUCT_ID.' only)');
         $this->line('Adjustment id: '.self::ADJUSTMENT_ID);
         $this->line('Transaction: '.self::TRANSACTION_NUMBER);
-        $this->line('Row before adjustment: id '.$previous->id.', date '.$previous->date.', balance_stock '.$startingBalance);
+        $this->line('Row before adjustment: id '.$previous->id.', date '.$previous->date.', stored balance_stock '.$storedPreviousBalance);
+        if ($storedPreviousBalance !== $startingBalance) {
+            $this->warn('Stored previous balance differs from the anchored '.$startingBalance.' (Dec 8 backup). Recalculation will anchor at '.$startingBalance.' so the adjustment OUT '.self::QUANTITY_OUT.' leaves '.($startingBalance - self::QUANTITY_OUT).' pcs.');
+        }
+        if ($adjustment && (int) $adjustment->quantity_out !== self::QUANTITY_OUT) {
+            $this->warn('Existing adjustment quantity_out is '.$adjustment->quantity_out.'; --apply will normalize it to '.self::QUANTITY_OUT.'.');
+        }
         $this->line($adjustment
             ? 'Adjustment already exists (id '.$adjustment->id.', quantity_out '.$adjustment->quantity_out.', balance_stock '.$adjustment->balance_stock.'). Insert will be skipped.'
             : 'Adjustment is missing. It will be inserted with quantity_out '.self::QUANTITY_OUT.'.');
@@ -88,8 +102,9 @@ class RestoreAse0k72aAdjustment extends Command
         $balance = $startingBalance;
         $this->line('Preview (balance_stock after recalculation):');
         foreach ($previewRows as $row) {
-            $balance += (int) $row->quantity_in - (int) $row->quantity_out - (int) $row->junk;
-            $this->line("  {$row->id} | {$row->date} | {$row->transaction_number} | in={$row->quantity_in} out={$row->quantity_out} junk={$row->junk} | balance_stock={$balance}");
+            $effectiveOut = ((int) $row->id === self::ADJUSTMENT_ID) ? self::QUANTITY_OUT : (int) $row->quantity_out;
+            $balance += (int) $row->quantity_in - $effectiveOut - (int) $row->junk;
+            $this->line("  {$row->id} | {$row->date} | {$row->transaction_number} | in={$row->quantity_in} out={$effectiveOut} junk={$row->junk} | balance_stock={$balance}");
         }
 
         if (! $this->option('apply')) {
@@ -100,6 +115,12 @@ class RestoreAse0k72aAdjustment extends Command
 
         try {
             $connection->transaction(function () use ($connection, $adjustment, $startingBalance) {
+                if ($adjustment && (int) $adjustment->quantity_out !== self::QUANTITY_OUT) {
+                    $connection->table('product_ledgers')
+                        ->where('id', self::ADJUSTMENT_ID)
+                        ->update(['quantity_out' => self::QUANTITY_OUT]);
+                }
+
                 if (! $adjustment) {
                     $connection->table('product_ledgers')->insert([
                         'id' => self::ADJUSTMENT_ID,
