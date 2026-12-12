@@ -1214,7 +1214,7 @@ function renderProductTable() {
                         }
                     </div>
                 </td>
-                <td class="py-3 px-4 font-bold text-slate-800 align-middle truncate relative group/tooltip" onmousemove="updateTooltipPos(event)">
+                <td class="py-3 px-4 font-bold text-slate-800 align-middle truncate relative group/tooltip w68-product-code-cell" onmousemove="updateTooltipPos(event)">
                     ${escapeHtml(product.product_code || '---')}
                     ${product.product_code ? `
                     <div class="fixed invisible group-hover/tooltip:visible opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-200 w-72 p-4 bg-slate-900 text-white text-[12px] rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.3)] z-[9999] pointer-events-none break-words whitespace-normal leading-relaxed border border-slate-700/50 backdrop-blur-md custom-tooltip-box">
@@ -1225,7 +1225,7 @@ function renderProductTable() {
                         ${escapeHtml(product.product_code)}
                     </div>
                     ` : ''}</td>
-                <td class="py-3 px-4 font-bold text-slate-800 align-middle truncate relative group/tooltip" onmousemove="updateTooltipPos(event)">
+                <td class="py-3 px-4 font-bold text-slate-800 align-middle truncate relative group/tooltip w68-product-code-cell" onmousemove="updateTooltipPos(event)">
                     ${escapeHtml(product.product_code2 || '')}
                     ${product.product_code2 ? `
                     <div class="fixed invisible group-hover/tooltip:visible opacity-0 group-hover/tooltip:opacity-100 transition-opacity duration-200 w-72 p-4 bg-slate-900 text-white text-[12px] rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.3)] z-[9999] pointer-events-none break-words whitespace-normal leading-relaxed border border-slate-700/50 backdrop-blur-md custom-tooltip-box">
@@ -1237,7 +1237,7 @@ function renderProductTable() {
                     </div>
                     ` : ''}</td>
                 ${renderFloatingInfoCell(product.position || product.Position, 'Position', 'map-pin', 'py-3 px-4 text-slate-600 align-middle truncate')}
-                ${renderFloatingInfoCell(product.part_number, 'Part Number/Name', 'hash', 'py-3 px-4 text-slate-700 align-middle truncate', 'font-semibold text-slate-700')}
+                ${renderFloatingInfoCell(product.part_number, 'Part Number/Name', 'hash', 'py-3 px-4 text-slate-700 align-middle truncate w68-part-number-cell', 'font-semibold text-slate-700')}
                 ${renderFloatingInfoCell(product.description, 'Description', 'file-text', 'py-3 px-4 text-slate-500 align-middle')}
                 ${renderFloatingInfoCell(product.application, 'Application', 'settings', 'py-3 px-4 text-slate-600 align-middle')}
                 ${renderFloatingInfoCell(product.specification, 'Specification', 'info', 'py-3 px-4 text-slate-600 align-middle')}
@@ -3957,7 +3957,8 @@ window.applyViewPictureManager = function() {
         status.className = 'mt-1.5 text-[10px] font-semibold text-slate-400 leading-relaxed';
         status.textContent = aiPartDefaultMessage;
 
-        partInput.insertAdjacentElement('afterend', button);
+        const insertionAnchor = partInput.closest('.w68-stretch-wrap') || partInput;
+        insertionAnchor.insertAdjacentElement('afterend', button);
         button.insertAdjacentElement('afterend', status);
     }
 
@@ -4023,5 +4024,332 @@ window.applyViewPictureManager = function() {
         document.addEventListener('DOMContentLoaded', initProductPartAiSearch);
     } else {
         initProductPartAiSearch();
+    }
+})();
+
+/* W68_PRODUCT_CODE_PART_NUMBER_STRETCH_20261212
+   Product Code / Part Number fields can grow vertically on demand.
+   The same shared script is used by the Special, Regular, Admin, and Warehouse pages. */
+;(function () {
+    'use strict';
+
+    const STYLE_ID = 'w68-product-stretch-styles';
+    const PRODUCT_CODE_STATE_KEY = 'w68_product_master_product_code_expanded';
+    const PART_NUMBER_STATE_KEY = 'w68_product_master_part_number_expanded';
+
+    function stretchIcon(size) {
+        return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+            '<path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path>' +
+            '</svg>';
+    }
+
+    function injectStyles() {
+        if (document.getElementById(STYLE_ID)) return;
+
+        const style = document.createElement('style');
+        style.id = STYLE_ID;
+        style.textContent = `
+            .w68-stretch-wrap {
+                display: flex;
+                align-items: flex-start;
+                gap: 0.45rem;
+                width: 100%;
+            }
+            .w68-stretch-wrap > textarea.w68-stretch-field {
+                flex: 1 1 0%;
+                width: auto;
+                min-width: 0;
+            }
+            .w68-stretch-field {
+                resize: none;
+                overflow-x: hidden;
+                overflow-y: hidden;
+                line-height: 1.35;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+                word-break: break-word;
+            }
+            .w68-stretch-field.is-expanded {
+                overflow-y: auto;
+            }
+            .w68-stretch-btn {
+                flex: 0 0 38px;
+                width: 38px;
+                padding: 0;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                border: 1px solid #e2e8f0;
+                border-radius: 0.75rem;
+                background: #fff;
+                color: #64748b;
+                cursor: pointer;
+                transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+            }
+            .w68-stretch-btn:hover {
+                border-color: rgba(139, 69, 19, 0.45);
+                color: #8B4513;
+                background: #fffaf5;
+            }
+            .w68-stretch-btn:focus-visible,
+            .w68-column-expand-btn:focus-visible {
+                outline: 2px solid #8B4513;
+                outline-offset: 2px;
+            }
+            .w68-stretch-btn svg {
+                transition: transform 180ms ease;
+            }
+            .w68-stretch-wrap.is-expanded .w68-stretch-btn svg,
+            .w68-column-expand-btn[aria-expanded="true"] svg {
+                transform: rotate(180deg);
+            }
+            .w68-column-search-wrap {
+                display: flex;
+                align-items: center;
+                gap: 4px;
+                width: 100%;
+            }
+            .w68-column-search-wrap > input {
+                flex: 1 1 auto;
+                width: auto;
+                min-width: 0;
+            }
+            .w68-column-expand-btn {
+                flex: 0 0 22px;
+                width: 22px;
+                height: 22px;
+                padding: 0;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                border: 1px solid #e2e8f0;
+                border-radius: 6px;
+                background: #fff;
+                color: #64748b;
+                cursor: pointer;
+                transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+            }
+            .w68-column-expand-btn:hover {
+                border-color: rgba(139, 69, 19, 0.45);
+                color: #8B4513;
+                background: #fffaf5;
+            }
+            table.w68-product-code-expanded #product-tbody td.w68-product-code-cell,
+            table.w68-part-number-expanded #product-tbody td.w68-part-number-cell {
+                white-space: normal;
+                overflow: visible;
+                text-overflow: clip;
+                overflow-wrap: anywhere;
+                word-break: break-word;
+            }
+            table.w68-part-number-expanded #product-tbody td.w68-part-number-cell > div.line-clamp-2 {
+                display: block !important;
+                -webkit-line-clamp: unset !important;
+                max-height: none !important;
+                overflow: visible !important;
+            }
+        `;
+
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    function readToggle(key) {
+        try {
+            return localStorage.getItem(key) === '1';
+        } catch (error) {
+            return false;
+        }
+    }
+
+    function writeToggle(key, value) {
+        try {
+            localStorage.setItem(key, value ? '1' : '0');
+        } catch (error) {
+            // Storage is optional; the toggle still works for this page view.
+        }
+    }
+
+    function fieldLabel(field) {
+        if (field.id === 'view-prod-code') return 'Product Code';
+        if (field.id === 'view-prod-part') return 'Part Number';
+        return field.name === 'part_number' ? 'Part Number' : 'Product Code';
+    }
+
+    function resizeExpanded(textarea) {
+        textarea.style.height = 'auto';
+        const visibleHeight = Math.min(textarea.scrollHeight + 2, 260);
+        textarea.style.height = visibleHeight + 'px';
+        textarea.style.overflowY = textarea.scrollHeight + 2 > 260 ? 'auto' : 'hidden';
+    }
+
+    function enhanceField(field) {
+        if (!field || field.dataset.w68StretchReady === '1') return;
+
+        const isViewField = field.id.indexOf('view-') === 0 || field.classList.contains('view-product-input') || field.readOnly;
+        const compactHeight = isViewField ? 34 : 46;
+        const label = fieldLabel(field);
+
+        const textarea = document.createElement('textarea');
+        Array.from(field.attributes).forEach(function (attribute) {
+            if (attribute.name === 'type' || attribute.name === 'rows' || attribute.name === 'value') return;
+            textarea.setAttribute(attribute.name, attribute.value);
+        });
+
+        textarea.rows = 1;
+        textarea.wrap = 'soft';
+        textarea.value = field.value || '';
+        textarea.classList.add('w68-stretch-field');
+        textarea.dataset.w68StretchReady = '1';
+        textarea.style.height = compactHeight + 'px';
+        textarea.style.minHeight = compactHeight + 'px';
+        textarea.style.overflowY = 'hidden';
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'w68-stretch-wrap';
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'w68-stretch-btn';
+        button.style.height = compactHeight + 'px';
+        button.style.minHeight = compactHeight + 'px';
+        button.innerHTML = stretchIcon(14);
+        button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-controls', field.id || '');
+        button.title = 'Expand ' + label;
+        button.setAttribute('aria-label', button.title);
+
+        let expanded = false;
+
+        function setExpanded(nextExpanded) {
+            expanded = nextExpanded;
+            wrapper.classList.toggle('is-expanded', expanded);
+            textarea.classList.toggle('is-expanded', expanded);
+            button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            button.title = (expanded ? 'Collapse ' : 'Expand ') + label;
+            button.setAttribute('aria-label', button.title);
+
+            if (expanded) {
+                resizeExpanded(textarea);
+            } else {
+                textarea.style.height = compactHeight + 'px';
+                textarea.style.minHeight = compactHeight + 'px';
+                textarea.style.overflowY = 'hidden';
+            }
+        }
+
+        button.addEventListener('click', function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            setExpanded(!expanded);
+        });
+
+        textarea.addEventListener('input', function () {
+            if (/[\r\n]/.test(textarea.value)) {
+                const selectionStart = textarea.selectionStart;
+                const selectionEnd = textarea.selectionEnd;
+                textarea.value = textarea.value.replace(/[\r\n]+/g, ' ');
+                try {
+                    textarea.setSelectionRange(selectionStart, selectionEnd);
+                } catch (error) {
+                    // Selection APIs are not available on every browser.
+                }
+            }
+
+            if (expanded) resizeExpanded(textarea);
+        });
+
+        // Product codes and part numbers must remain single-line values.
+        textarea.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter') event.preventDefault();
+        });
+
+        field.parentNode.insertBefore(wrapper, field);
+        wrapper.appendChild(textarea);
+        wrapper.appendChild(button);
+        field.remove();
+    }
+
+    function enhanceFields() {
+        [
+            '#add-product-form input[name="product_code"]',
+            '#add-product-form input[name="part_number"]',
+            '#edit-product-form input[name="product_code"]',
+            '#edit-product-form input[name="part_number"]',
+            '#view-prod-code',
+            '#view-prod-part'
+        ].forEach(function (selector) {
+            const field = document.querySelector(selector);
+            if (field) enhanceField(field);
+        });
+    }
+
+    function setupTableExpansion() {
+        const tbody = document.getElementById('product-tbody');
+        const table = tbody ? tbody.closest('table') : null;
+        if (!table) return;
+
+        [
+            {
+                inputSelector: 'input[data-col="productCode"]',
+                expandedClass: 'w68-product-code-expanded',
+                storageKey: PRODUCT_CODE_STATE_KEY,
+                label: 'product code rows'
+            },
+            {
+                inputSelector: 'input[data-col="partNumber"]',
+                expandedClass: 'w68-part-number-expanded',
+                storageKey: PART_NUMBER_STATE_KEY,
+                label: 'part number rows'
+            }
+        ].forEach(function (config) {
+            const input = document.querySelector(config.inputSelector);
+            if (!input || input.dataset.w68ExpandReady === '1') return;
+            input.dataset.w68ExpandReady = '1';
+
+            const searchWrap = document.createElement('div');
+            searchWrap.className = 'w68-column-search-wrap';
+            input.parentNode.insertBefore(searchWrap, input);
+            searchWrap.appendChild(input);
+
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'w68-column-expand-btn';
+            button.innerHTML = stretchIcon(12);
+            button.setAttribute('aria-controls', 'product-tbody');
+            searchWrap.appendChild(button);
+
+            let expanded = readToggle(config.storageKey);
+
+            function setExpanded(nextExpanded, persist) {
+                expanded = nextExpanded;
+                table.classList.toggle(config.expandedClass, expanded);
+                button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+                const title = (expanded ? 'Collapse ' : 'Expand ') + config.label;
+                button.title = title;
+                button.setAttribute('aria-label', title);
+                if (persist) writeToggle(config.storageKey, expanded);
+            }
+
+            button.addEventListener('click', function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                setExpanded(!expanded, true);
+            });
+
+            setExpanded(expanded, false);
+        });
+    }
+
+    function initStretchableFields() {
+        injectStyles();
+        enhanceFields();
+        setupTableExpansion();
+    }
+
+    if (document.readyState === 'loading') {
+        // Capture runs before the main Product Master initializer and AI-search initializer.
+        window.addEventListener('DOMContentLoaded', initStretchableFields, true);
+    } else {
+        initStretchableFields();
     }
 })();
