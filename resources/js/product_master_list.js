@@ -4083,21 +4083,21 @@ window.applyViewPictureManager = function() {
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                border: 1px solid #e2e8f0;
+                border: 1px solid #74121C;
                 border-radius: 0.75rem;
-                background: #fff;
-                color: #64748b;
+                background: #5B0E14;
+                color: #FACC15;
                 cursor: pointer;
                 transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
             }
             .w68-stretch-btn:hover {
-                border-color: rgba(139, 69, 19, 0.45);
-                color: #8B4513;
-                background: #fffaf5;
+                border-color: #8B1A24;
+                color: #FDE047;
+                background: #74121C;
             }
             .w68-stretch-btn:focus-visible,
             .w68-column-expand-btn:focus-visible {
-                outline: 2px solid #8B4513;
+                outline: 2px solid #FACC15;
                 outline-offset: 2px;
             }
             .w68-stretch-btn svg {
@@ -4126,17 +4126,17 @@ window.applyViewPictureManager = function() {
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                border: 1px solid #e2e8f0;
+                border: 1px solid #74121C;
                 border-radius: 6px;
-                background: #fff;
-                color: #64748b;
+                background: #5B0E14;
+                color: #FACC15;
                 cursor: pointer;
                 transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
             }
             .w68-column-expand-btn:hover {
-                border-color: rgba(139, 69, 19, 0.45);
-                color: #8B4513;
-                background: #fffaf5;
+                border-color: #8B1A24;
+                color: #FDE047;
+                background: #74121C;
             }
             table.w68-product-code-expanded #product-tbody td.w68-product-code-cell,
             table.w68-part-number-expanded #product-tbody td.w68-part-number-cell {
