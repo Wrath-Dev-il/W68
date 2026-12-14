@@ -231,6 +231,12 @@ foreach ($note['items'] as $item) {
         $unit = strtoupper(trim((string) $unit));
         return $val . ($unit !== '' ? ' ' . $unit : '');
     };
+    $_onlineStockUnit = function($val, $unit, $pid = 1) use ($_stockUnit) {
+        if ((int)$pid <= 0 || $val === null || $val === '' || in_array(strtoupper(trim((string) $val)), ['N/A', 'NA'], true)) {
+            return '';
+        }
+        return $_stockUnit($val, $unit);
+    };
 @endphp
 @foreach($note['paired'] as $pairIndex => $pair)
 @php
@@ -282,7 +288,7 @@ foreach ($note['items'] as $item) {
     </table>
     <div class="stock-summary">
         <span>COMPT. STOCK: <strong>{{ $_stockUnit($_lComp, $_lUnit) }}</strong></span>
-        <span>STOCK ONLINE: <strong>{{ $_lOnline !== null ? $_stockUnit($_lOnline, $_lUnit) : 'N/A' }}</strong></span>
+        <span>STOCK ONLINE: <strong>{{ $_onlineStockUnit($_lOnline, $_lUnit) }}</strong></span>
     </div>
 </div>
 <div class="side">
@@ -326,7 +332,7 @@ foreach ($note['items'] as $item) {
     </table>
     <div class="stock-summary">
         <span>COMPT. STOCK: <strong>{{ $_cPid > 0 ? $_stockUnit($_cComp, $_cUnit) : '---' }}</strong></span>
-        <span>STOCK ONLINE: <strong>{{ $_cPid > 0 && $_cOnline !== null ? $_stockUnit($_cOnline, $_cUnit) : 'N/A' }}</strong></span>
+        <span>STOCK ONLINE: <strong>{{ $_onlineStockUnit($_cOnline, $_cUnit, $_cPid) }}</strong></span>
     </div>
     @elseif($rightItem)
     @php
@@ -368,7 +374,7 @@ foreach ($note['items'] as $item) {
     </table>
     <div class="stock-summary">
         <span>COMPT. STOCK: <strong>{{ $_stockUnit($_rComp, $_rUnit) }}</strong></span>
-        <span>STOCK ONLINE: <strong>{{ $_rOnline !== null ? $_stockUnit($_rOnline, $_rUnit) : 'N/A' }}</strong></span>
+        <span>STOCK ONLINE: <strong>{{ $_onlineStockUnit($_rOnline, $_rUnit) }}</strong></span>
     </div>
     @else
     <div style="height:100%;min-height:100px;"></div>
