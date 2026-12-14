@@ -77,9 +77,17 @@
         <tbody>
             @foreach($note['items'] as $item)
             @php
+                // W68_SALES_NOTE_PRINT_UNSERVED_QTY_20261214
+                // NOTE UNSERVED must print the remaining quantity computed by the
+                // route (ordered qty minus actual served qty), not the full ordered
+                // quantity stored in display_qty. Shared by Admin, Regular, and
+                // Special users through the admin print route.
                 $qtyLabel = $item['print_qty_label'] ?? null;
+                $isNoteUnserved = ($type ?? '') === 'note-unserved';
                 $totalOut = (int) ($item['print_qty'] ?? ($item['quantity'] + ($item['additional_qty'] ?? 0)));
-                $displayQty = $item['display_qty'] ?? ($qtyLabel ? $qtyLabel : $totalOut);
+                $displayQty = $isNoteUnserved
+                    ? $totalOut
+                    : ($item['display_qty'] ?? ($qtyLabel ? $qtyLabel : $totalOut));
                 $yearlySales = $item['yearly_sales'] ?? [];
                 $yearlySalesOum = $item['yearly_sales_oum'] ?? [];
                 $onHandUnit = trim((string) ($item['on_hand_unit'] ?? ''));
