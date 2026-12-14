@@ -205,6 +205,9 @@ unset($item);
         return number_format((float)$val) . ($unit ? ' ' . $unit : '');
     };
     $_historyTotalUnit = function($val, $unit) {
+        if ((float) $val === 0.0) {
+            return (string) $val;
+        }
         $unit = strtoupper(trim((string) $unit));
         return $val . ($unit !== '' ? ' ' . $unit : '');
     };
