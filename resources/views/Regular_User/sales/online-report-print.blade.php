@@ -233,6 +233,10 @@ unset($item);
     $_stockUnit = function($val, $unit) {
         return number_format((float)$val) . ($unit ? ' ' . $unit : '');
     };
+    $_historyTotalUnit = function($val, $unit) {
+        $unit = strtoupper(trim((string) $unit));
+        return $val . ($unit !== '' ? ' ' . $unit : '');
+    };
 @endphp
 @foreach($note['paired'] as $pairIndex => $pair)
 @php
@@ -273,7 +277,7 @@ unset($item);
             @endphp
             <tr>
                 <td class="row-label">{{ $yr }}</td>
-                <td style="font-weight:bold;">{{ $loc + $onl }}</td>
+                <td style="font-weight:bold;">{{ $_historyTotalUnit($loc + $onl, $_lUnit) }}</td>
                 <td>{{ $loc }}</td>
                 <td>{{ $onl }}</td>
             </tr>
@@ -317,7 +321,7 @@ unset($item);
             @endphp
             <tr>
                 <td class="row-label">{{ $yr }}</td>
-                <td style="font-weight:bold;">{{ $cLoc + $cOnl }}</td>
+                <td style="font-weight:bold;">{{ $_historyTotalUnit($cLoc + $cOnl, $_cUnit) }}</td>
                 <td>{{ $cLoc }}</td>
                 <td>{{ $cOnl }}</td>
             </tr>
@@ -359,7 +363,7 @@ unset($item);
             @endphp
             <tr>
                 <td class="row-label">{{ $yr }}</td>
-                <td style="font-weight:bold;">{{ $rLoc + $rOnl }}</td>
+                <td style="font-weight:bold;">{{ $_historyTotalUnit($rLoc + $rOnl, $_rUnit) }}</td>
                 <td>{{ $rLoc }}</td>
                 <td>{{ $rOnl }}</td>
             </tr>
