@@ -51,6 +51,12 @@
         .stock-summary span {
             white-space: nowrap;
         }
+        .stock-summary span strong:empty {
+            display: inline-block;
+            min-width: 65px;
+            height: 1em;
+            vertical-align: bottom;
+        }
         @media print {
             html, body {
                 width: auto !important;
