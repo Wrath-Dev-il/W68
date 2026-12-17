@@ -44,7 +44,7 @@ return [
         'base_url' => env('SHOPEE_BASE_URL', 'https://partner.shopeemobile.com'),
         'redirect_url' => env('SHOPEE_REDIRECT_URL'),
         'webhook_secret' => env('SHOPEE_WEBHOOK_SECRET', env('SHOPEE_PARTNER_KEY')),
-        'auto_stock_sync' => env('SHOPEE_AUTO_STOCK_SYNC', false),
+        'auto_stock_sync' => filter_var(env('SHOPEE_AUTO_STOCK_SYNC', true), FILTER_VALIDATE_BOOLEAN),
     ],
 
     'w68_pricelist' => [

@@ -1397,6 +1397,7 @@ $w68OnlineInvoiceUpdate = function (Request $request, $id) use ($w68OnlineInvoic
         $report->save();
 
         $sync = \App\Services\OnlineReportProductLedgerSyncService::reconcileEditedReport((int) $report->id);
+        \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
 
         Log::info('Online Invoice note/customer/date edit synchronized.', [
             'report_id' => (int) $report->id,
@@ -3263,6 +3264,7 @@ Route::post('/admin/inventory/adjustment/adjust', function (\Illuminate\Http\Req
         $masterDb->commit();
 
         \App\Services\ProductStockSyncService::clearProductMasterStatsCache();
+        \App\Services\ShopeeStockSyncService::queueProducts([(int) $product->id], 'inventory_adjustment_save');
 
         return response()->json([
             'success' => true,
@@ -3520,6 +3522,7 @@ Route::patch('/admin/inventory/adjustment/adjusted/{id}', function (\Illuminate\
         $masterDb->commit();
 
         \App\Services\ProductStockSyncService::clearProductMasterStatsCache();
+        \App\Services\ShopeeStockSyncService::queueProducts([(int) $row->product_id], 'inventory_adjustment_update');
 
         return response()->json([
             'success' => true,

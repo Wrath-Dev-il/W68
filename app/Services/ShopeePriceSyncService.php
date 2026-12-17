@@ -520,7 +520,7 @@ class ShopeePriceSyncService
         if (!File::exists($path)) {
             return [
                 'success' => null,
-                'message' => 'Shopee price sync has not run yet.',
+                'message' => 'Shopee stock sync has not run yet.',
                 'summary' => $this->emptySummary(),
                 'matching_fields' => $this->matchingFields(),
                 'finished_at' => null,

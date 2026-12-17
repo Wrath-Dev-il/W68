@@ -265,6 +265,8 @@ class SalesNoteDeleteService
             DB::connection('ledger')->commit();
             DB::connection('sales')->commit();
 
+            ShopeeStockSyncService::flushQueuedSyncs();
+
             $deletedCounts = [
                 'sales_notes' => 1,
                 'sales_note_items' => count($items),

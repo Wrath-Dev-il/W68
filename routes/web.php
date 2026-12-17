@@ -847,7 +847,22 @@ if (!function_exists('hatdogRegularProxyToAdminRoute')) {
             'admin.sales-report.print-soa',
             'admin.sales-report.print-data',
             'admin.inv-adjust.data',
+            'admin.inv-adjust.save',
+            'admin.inv-adjust.adjusted.update',
+            'admin.inv-adjust.adjusted.delete',
+            'admin.sales-junk.restore',
+            'admin.item-convert.review',
             'admin.prod-master.data',
+            'admin.prod-online-config.dashboard-counts',
+            'admin.prod-online-config.converted-products',
+            'admin.prod-online-config.fetch-converted',
+            'admin.prod-online-config.search-shopee',
+            'admin.prod-online-config.online-product.price',
+            'admin.prod-online-config.shopee-sync-status',
+            'admin.prod-online-config.shopee-sync-auto',
+            'admin.prod-online-config.fetch-online',
+            'admin.prod-online-config.fetch-system',
+            'admin.prod-online-config.confirm-convert',
         ];
         if (in_array($adminRouteName, $directProxyRoutes, true)) {
             @ini_set('memory_limit', '1024M');
@@ -2597,6 +2612,8 @@ Route::prefix('special')->name('special.')->group(function () {
 
             DB::connection('ledger')->commit();
             DB::connection('masterlist')->commit();
+
+            \App\Services\ShopeeStockSyncService::queueProducts([(int) $sourceProductId, (int) $targetProductId], 'item_convert_save');
 
             $message = $autoAccepted ? 'Conversion request auto-approved.' : 'Conversion request submitted for review.';
             return response()->json(['success' => true, 'message' => $message, 'auto_accepted' => $autoAccepted]);
@@ -4639,6 +4656,8 @@ Route::post('/developer/sync-report/{id}', function ($id) {
     if (!$user) return response()->json(['error' => 'Unauthorized'], 403);
     try {
         $result = \App\Services\OnlineReportProductLedgerSyncService::syncByReportId((int)$id);
+        \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
+
         return response()->json(array_merge($result, ['success' => true]));
     } catch (\Exception $e) {
         return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
@@ -4943,19 +4962,7 @@ Route::post('/developer/import', function (Request $request) {
             }
             $uniqueProductIds = array_unique($affectedProductIds);
             \App\Services\ProductStockSyncService::syncProducts($uniqueProductIds);
-            $connectedProductIds = \App\Models\OnlineProduct::on('masterlist')
-                ->whereIn('product_id', $uniqueProductIds)
-                ->where('is_converted', 1)
-                ->pluck('product_id');
-            foreach ($connectedProductIds as $pid) {
-                \App\Jobs\SyncShopeeProductInventory::dispatch((int) $pid)
-                    ->onQueue('shopee-stock');
-            }
-            if ($connectedProductIds->isNotEmpty()) {
-                \Illuminate\Support\Facades\Log::info('[SHOPEE STOCK SYNC] Bulk import dispatched sync jobs', [
-                    'product_ids' => $connectedProductIds->toArray(),
-                ]);
-            }
+            \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
         }
     }
 
@@ -6817,43 +6824,7 @@ if (!function_exists('hatdogPushLinkedOnlineProductStock')) {
      */
     function hatdogPushLinkedOnlineProductStock(\App\Models\OnlineProduct $onlineProduct): array
     {
-        if (empty($onlineProduct->product_id)) {
-            return ['success' => false, 'skipped' => true, 'message' => 'Online product is not linked to a system product.'];
-        }
-
-        $itemId = null;
-        foreach ([$onlineProduct->product_code, $onlineProduct->sku] as $value) {
-            if (preg_match('/^SHOPEE-(\d+)$/i', trim((string) $value), $match)) {
-                $itemId = (int) $match[1];
-                break;
-            }
-        }
-        if (!$itemId) {
-            return ['success' => false, 'message' => 'Linked online product has no SHOPEE-{item_id} code.'];
-        }
-
-        $productId = (int) $onlineProduct->product_id;
-        $balances = \App\Services\ProductStockSyncService::latestBalances([$productId]);
-        $stock = max(0, (int) ($balances[$productId] ?? 0));
-        $modelId = !empty($onlineProduct->shopee_model_id) ? (int) $onlineProduct->shopee_model_id : null;
-
-        $service = new \App\Services\ShopeeService();
-        if (!$service->isReady()) {
-            return [
-                'success' => false,
-                'message' => 'Shopee API is not configured. Missing: ' . implode(', ', $service->getMissingCredentials()),
-                'item_id' => $itemId,
-                'stock' => $stock,
-            ];
-        }
-
-        $result = $service->updateItemStock($itemId, $stock, $modelId);
-
-        return array_merge($result, [
-            'item_id' => $itemId,
-            'stock' => $stock,
-            'model_id' => $modelId,
-        ]);
+        return \App\Services\ShopeeStockSyncService::pushOnlineProductConnection($onlineProduct);
     }
 }
 
@@ -7107,104 +7078,17 @@ Route::post('/admin/masterlist/online-product-config/shopee-sync-auto', function
     }
 
     try {
-        $service = new \App\Services\ShopeeService();
-        if (!$service->isReady()) {
-            throw new \RuntimeException('Shopee API is not configured. Missing: ' . implode(', ', $service->getMissingCredentials()));
-        }
+        $status = \App\Services\ShopeeStockSyncService::reconcileAllLinkedProducts(null, 0);
+        Log::info('[SHOPEE STOCK SYNC] Online Product Configuration sync finished.', $status['summary'] ?? []);
 
-        $connections = \App\Models\OnlineProduct::on('masterlist')
-            ->whereNotNull('product_id')
-            ->get(['id', 'product_id', 'product_code', 'sku']);
-
-        $balances = \App\Services\ProductStockSyncService::latestBalances($connections->pluck('product_id')->all());
-
-        // Map Shopee item_id => connection using the SHOPEE-{item_id} code.
-        $byItemId = [];
-        foreach ($connections as $connection) {
-            if (preg_match('/^SHOPEE-(\d+)$/i', trim((string) $connection->product_code), $match)) {
-                $byItemId[(string) ((int) $match[1])] = $connection;
-            }
-        }
-
-        // Bulk-read the current Shopee stock (50 items per Shopee call).
-        $shopeeStock = [];
-        foreach (array_chunk(array_keys($byItemId), 50) as $chunk) {
-            $fetched = $service->getProductsByItemIds($chunk);
-            foreach (($fetched['products'] ?? []) as $shopeeProduct) {
-                if (isset($shopeeProduct['id'])) {
-                    $shopeeStock[(string) $shopeeProduct['id']] = (int) ($shopeeProduct['stock'] ?? 0);
-                }
-            }
-        }
-
-        $maxUpdatesPerRun = 100;
-        $checked = 0;
-        $updated = 0;
-        $inSync = 0;
-        $pending = 0;
-        $errors = [];
-
-        foreach ($byItemId as $itemId => $connection) {
-            $checked++;
-            $target = max(0, (int) ($balances[(int) $connection->product_id] ?? 0));
-            $current = $shopeeStock[$itemId] ?? null;
-
-            if ($current !== null && $current === $target) {
-                $inSync++;
-                continue;
-            }
-
-            if ($updated >= $maxUpdatesPerRun) {
-                $pending++;
-                continue;
-            }
-
-            $modelId = null;
-            try {
-                if (!empty($connection->shopee_model_id)) {
-                    $modelId = (int) $connection->shopee_model_id;
-                }
-            } catch (\Throwable $e) {
-                $modelId = null;
-            }
-
-            $result = $service->updateItemStock((int) $itemId, $target, $modelId);
-            if (($result['success'] ?? false) === true) {
-                $updated++;
-            } else {
-                $errors[] = 'SHOPEE-' . $itemId . ': ' . ($result['error'] ?? 'update failed');
-            }
-        }
-
-        $message = "checked {$checked}, updated {$updated}, in sync {$inSync}";
-        if ($pending > 0) {
-            $message .= ", {$pending} pending";
-        }
-
-        $status = [
-            'success' => empty($errors),
-            'message' => $message,
-            'summary' => [
-                'linked_items_checked' => $checked,
-                'updated_shopee_items' => $updated,
-                'in_sync_items' => $inSync,
-                'pending_items' => $pending,
-                'errors' => array_slice($errors, 0, 10),
-            ],
-            'mode' => 'stock',
-            'finished_at' => now('Asia/Manila')->toDateTimeString(),
-            'timezone' => 'Asia/Manila',
-        ];
-        $syncService->storeStatus($status, 'fallback');
-
-        Log::info('[SHOPEE STOCK SYNC] Online Product Configuration sync finished.', $status['summary']);
+        $fatalFailure = !($status['success'] ?? false) && empty($status['summary']['linked_items_checked']);
 
         return response()->json([
-            'success' => true,
-            'message' => $message,
+            'success' => (bool) ($status['success'] ?? false),
+            'message' => (string) ($status['message'] ?? 'Shopee stock sync finished.'),
             'status' => $status,
             'ran' => true,
-        ]);
+        ], $fatalFailure ? 502 : 200);
     } catch (\Throwable $e) {
         $status = [
             'success' => false,
@@ -7452,17 +7336,21 @@ Route::post('/admin/masterlist/online-product-config/confirm-convert', function 
             $onlineProduct->is_converted = true;
             $onlineProduct->save();
 
-            // W68_ONLINE_CONFIG_STOCK_SYNC_20261106
-            // Connecting a product mirrors the system On Hand into Shopee stock
-            // instead of pushing the online price.
-            $stockPush = hatdogPushLinkedOnlineProductStock($onlineProduct);
-
             return [
                 'product' => $product,
                 'online_product' => $onlineProduct->fresh(),
-                'stock_push' => $stockPush,
             ];
         });
+
+        // Push initial linked stock only after the masterlist transaction commits.
+        try {
+            $result['stock_push'] = hatdogPushLinkedOnlineProductStock($result['online_product']);
+        } catch (\Throwable $pushError) {
+            $result['stock_push'] = [
+                'success' => false,
+                'message' => $pushError->getMessage(),
+            ];
+        }
 
         return response()->json([
             'success' => true,
@@ -12016,6 +11904,7 @@ Route::post('/admin/inventory/item-convert/review', function (\Illuminate\Http\R
 
         DB::connection('masterlist')->commit();
         DB::connection('ledger')->commit();
+        \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
         return response()->json(['success' => true, 'message' => 'Request ' . ($action === 'confirm' ? 'confirmed' : 'rejected') . ' successfully.']);
     } catch (\Exception $e) {
         DB::connection('masterlist')->rollBack();
@@ -12324,6 +12213,7 @@ Route::post('/admin/inventory/sales-junk/restore', function (Request $request) {
 
         $product->on_hand = $newBalance;
         $product->save();
+        \App\Services\ShopeeStockSyncService::queueProducts([$productId], 'sales_junk_restore');
 
         return response()->json([
             'success' => true,
@@ -12631,6 +12521,8 @@ Route::post('/admin/purchase/purchase-order/delete/{poId}', function ($poId) {
         DB::connection('purchase')->commit();
         DB::connection('ledger')->commit();
         DB::connection('masterlist')->commit();
+
+        \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
 
         return response()->json([
             'success' => true,
@@ -13207,7 +13099,8 @@ Route::post('/admin/purchase/purchase-order/process', function (Request $request
             throw new \Exception('Please select at least one item to process.');
         }
 
-        return DB::connection('purchase')->transaction(function () use ($data, $user) {
+        $syncedProductIds = [];
+        $response = DB::connection('purchase')->transaction(function () use ($data, $user, &$syncedProductIds) {
             $normalizePurchaseItemText = function ($value) {
                 return preg_replace('/\s+/', ' ', trim((string) $value));
             };
@@ -13559,6 +13452,7 @@ Route::post('/admin/purchase/purchase-order/process', function (Request $request
                     } else {
                         $product->increment('on_hand', $itemData['actual_quantity']);
                     }
+                    $syncedProductIds[] = (int) $product->id;
                 }
             }
 
@@ -13731,6 +13625,13 @@ Route::post('/admin/purchase/purchase-order/process', function (Request $request
                 'sync_status' => $costSync,
             ]);
         });
+
+        if ($syncedProductIds !== []) {
+            \App\Services\ShopeeStockSyncService::queueProducts($syncedProductIds, 'purchase_order_process');
+        }
+        \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
+
+        return $response;
 
     } catch (\Illuminate\Validation\ValidationException $e) {
         $errors = implode(', ', \Illuminate\Support\Arr::flatten($e->errors()));
@@ -14016,6 +13917,8 @@ $legacyLedgerTransactionNumbers = collect([
         DB::connection('purchase')->commit();
         DB::connection('ledger')->commit();
         DB::connection('masterlist')->commit();
+
+        \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
 
         return response()->json([
             'success' => true,
@@ -19619,6 +19522,8 @@ Route::post('/admin/sales/sales-order/update/{salesOrderId}', function (Request 
             DB::connection('ledger')->commit();
             DB::connection('masterlist')->commit();
 
+            \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
+
             return response()->json([
                 'success' => true,
                 'note_status' => $note->status,
@@ -20044,6 +19949,8 @@ Route::post('/admin/sales/sales-order/report/online-sync/{reportId}', function (
                 ]);
         }
 
+        \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
+
         return response()->json(array_merge($result, ['success' => true]));
     } catch (\Exception $e) {
         return response()->json([
@@ -20068,6 +19975,7 @@ Route::post('/admin/sales/sales-order/report/verify-product-ledger/{reportId}', 
         if (!($verifyResult['verified'] ?? false)) {
             $syncResult = \App\Services\OnlineReportProductLedgerSyncService::syncByReportId((int)$reportId);
             $verifyResult = \App\Services\OnlineReportProductLedgerSyncService::verifyByReportId((int)$reportId);
+            \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
         }
 
         $canPrint = (bool) ($verifyResult['verified'] ?? false);
@@ -20471,6 +20379,7 @@ Route::put('/admin/sales/sales-order/report/online-update/{id}', function (Reque
         $ledgerEditResult = \App\Services\OnlineReportProductLedgerSyncService::reconcileEditedReport(
             (int) $report->id
         );
+        \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
 
         \Illuminate\Support\Facades\Log::info(
             "Online Invoice #{$id} update completed: " .
@@ -27134,20 +27043,6 @@ Route::post('/admin/sales/sales-return/finalize', function (Request $request) {
                     'error' => $syncError->getMessage(),
                 ]);
             }
-
-            if (config('services.shopee.auto_stock_sync', false)) {
-                foreach ($finalizedProductIds as $productId) {
-                    try {
-                        \App\Jobs\SyncShopeeProductInventory::dispatch($productId)
-                            ->onQueue('shopee-stock');
-                    } catch (\Throwable $queueError) {
-                        Log::error('Sales Return Shopee stock queue failed.', [
-                            'product_id' => $productId,
-                            'error' => $queueError->getMessage(),
-                        ]);
-                    }
-                }
-            }
         }
 
         Cache::forget('sales_return:dashboard_return_rows:v2');
@@ -31110,6 +31005,8 @@ Route::post('/warehouse/inventory/item-convert/save', function (\Illuminate\Http
 
         DB::connection('ledger')->commit();
         DB::connection('masterlist')->commit();
+
+        \App\Services\ShopeeStockSyncService::queueProducts([(int) $sourceProductId, (int) $targetProductId], 'warehouse_item_convert_save');
 
         $message = $autoAccepted ? 'Conversion request auto-approved.' : 'Conversion request submitted for review.';
         return response()->json(['success' => true, 'message' => $message, 'auto_accepted' => $autoAccepted]);

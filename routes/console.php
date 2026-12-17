@@ -101,7 +101,7 @@ Artisan::command('shopee:sync-prices {--dry-run : Fetch and match Shopee prices 
 })->purpose('Pull latest Shopee prices into online_products and linked products.price_online.');
 
 Artisan::command('shopee:sync-inventory-reconciliation', function () {
-    if (!config('services.shopee.auto_stock_sync', false)) {
+    if (!\App\Services\ShopeeStockSyncService::isAutoSyncEnabled()) {
         $this->warn('Shopee auto stock sync is disabled (SHOPEE_AUTO_STOCK_SYNC=false).');
         return 0;
     }
@@ -113,64 +113,26 @@ Artisan::command('shopee:sync-inventory-reconciliation', function () {
     }
 
     try {
-        $connectedProducts = \App\Models\OnlineProduct::on('masterlist')
-            ->where('is_converted', 1)
-            ->whereNotNull('product_id')
-            ->pluck('product_id', 'id');
+        $status = \App\Services\ShopeeStockSyncService::reconcileAllLinkedProducts(null, 0);
+        $summary = is_array($status['summary'] ?? null) ? $status['summary'] : [];
+        $checked = (int) ($summary['linked_items_checked'] ?? 0);
+        $updated = (int) ($summary['updated_shopee_items'] ?? 0);
+        $inSync = (int) ($summary['in_sync_items'] ?? 0);
+        $errors = is_array($summary['errors'] ?? null) ? $summary['errors'] : [];
 
-        if ($connectedProducts->isEmpty()) {
-            $this->info('No connected products found.');
-            return 0;
+        $this->info("Inventory reconciliation complete. Checked: {$checked}, Updated: {$updated}, In sync: {$inSync}, Errors: " . count($errors));
+        if (!empty($status['message'])) {
+            $this->line('Status: ' . $status['message']);
+        }
+        foreach ($errors as $error) {
+            $this->warn(' - ' . $error);
         }
 
-        $dispatched = 0;
-        $skipped = 0;
-        $batch = 0;
-
-        foreach ($connectedProducts as $onlineId => $productId) {
-            $skip = false;
-
-            $latestLedger = \App\Models\ProductLedger::on('ledger')
-                ->where('product_id', $productId)
-                ->orderBy('date', 'desc')
-                ->orderBy('id', 'desc')
-                ->first();
-
-            if (!$latestLedger) {
-                $skipped++;
-                continue;
-            }
-
-            $onlineProduct = \App\Models\OnlineProduct::on('masterlist')->find($onlineId);
-            if (!$onlineProduct) {
-                $skipped++;
-                continue;
-            }
-
-            $itemId = null;
-            if (preg_match('/^SHOPEE-(\d+)$/i', $onlineProduct->product_code, $m)) {
-                $itemId = (int) $m[1];
-            }
-            if (!$itemId) {
-                $skipped++;
-                continue;
-            }
-
-            \App\Jobs\SyncShopeeProductInventory::dispatch($productId)->afterCommit();
-            $dispatched++;
-            $batch++;
-
-            if ($batch % 25 === 0) {
-                sleep(1);
-            }
-        }
-
-        $this->info("Inventory reconciliation complete. Dispatched: {$dispatched}, Skipped: {$skipped}");
-        return 0;
+        return ($status['success'] ?? false) ? 0 : 1;
     } finally {
         $lock->release();
     }
-})->purpose('Reconcile Shopee inventory by dispatching sync jobs for all connected products.');
+})->purpose('Reconcile Shopee inventory synchronously for all linked products.');
 
 Artisan::command('products:sync-ledger-stock {--product-id= : Sync one product id only} {--product-ids= : Comma-separated product IDs to sync} {--chunk=1000 : Products per update batch}', function () {
     @set_time_limit(0);

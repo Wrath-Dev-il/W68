@@ -304,6 +304,7 @@ class PurchaseOrderDeletionService
         }
 
         ProductStockSyncService::clearProductMasterStatsCache();
+        ShopeeStockSyncService::queueProducts($productIds->all(), 'purchase_order_delete');
     }
 
     private function legacyIdentifiers(Collection $orders): array

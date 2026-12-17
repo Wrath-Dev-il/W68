@@ -482,6 +482,7 @@ class OnlineReportProductLedgerSyncService
         }
 
         $rowsUpdated = 0;
+        $changedProductIds = [];
         foreach ($beforeByProduct as $productId => $beforeRows) {
             $afterRows = DB::connection('ledger')
                 ->table('product_ledgers')
@@ -490,11 +491,20 @@ class OnlineReportProductLedgerSyncService
                 ->map(fn ($value) => (int) $value)
                 ->all();
 
+            $productChanged = false;
             foreach ($afterRows as $ledgerId => $balance) {
                 if (array_key_exists($ledgerId, $beforeRows) && $beforeRows[$ledgerId] !== $balance) {
                     $rowsUpdated++;
+                    $productChanged = true;
                 }
             }
+            if ($productChanged) {
+                $changedProductIds[] = (int) $productId;
+            }
+        }
+
+        if ($changedProductIds !== []) {
+            ShopeeStockSyncService::queueProducts($changedProductIds, 'online_report_balance_repair');
         }
 
         return [
@@ -1221,6 +1231,10 @@ class OnlineReportProductLedgerSyncService
             }
         }
 
+        if (($inserted > 0 || $updated > 0 || $duplicatesRemoved > 0) && $latestBalances !== []) {
+            ShopeeStockSyncService::queueProducts(array_keys($latestBalances), 'online_report_ledger_sync');
+        }
+
         return [
             'inserted_entries' => $inserted,
             'updated_entries' => $updated,
@@ -1381,6 +1395,10 @@ class OnlineReportProductLedgerSyncService
             } catch (\Throwable $ignored) {
                 // Product Ledger remains authoritative.
             }
+        }
+
+        if ($affectedProducts !== []) {
+            ShopeeStockSyncService::queueProducts($affectedProducts, 'online_report_item_removed');
         }
 
         return [
@@ -1659,6 +1677,7 @@ class OnlineReportProductLedgerSyncService
                     'updated_at' => self::nowManila(),
                 ]);
             ProductStockSyncService::clearProductMasterStatsCache();
+            ShopeeStockSyncService::queueProducts([$productId], 'online_report_heal_balance');
         } catch (\Throwable $ignored) {
             // Product Ledger remains authoritative.
         }

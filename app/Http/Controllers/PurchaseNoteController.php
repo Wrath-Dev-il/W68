@@ -1873,6 +1873,8 @@ class PurchaseNoteController extends Controller
             DB::connection('ledger')->commit();
             DB::connection('masterlist')->commit();
 
+            \App\Services\ShopeeStockSyncService::flushQueuedSyncs();
+
             return response()->json([
                 'success' => true,
                 'message' => 'Purchase Note and all related records were archived and deleted. Product ledgers, supplier ledgers, and supplier ledger items were permanently removed, and product on-hand quantities were recalculated. Linked Viber items were released.',

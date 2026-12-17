@@ -525,6 +525,7 @@ class PurchaseOrderLedgerReconciliationService
         }
 
         ProductStockSyncService::clearProductMasterStatsCache();
+        ShopeeStockSyncService::queueProducts($affectedProductIds->all(), 'purchase_order_update');
     }
 
     private function normalizeUnit(?string $unit): ?string

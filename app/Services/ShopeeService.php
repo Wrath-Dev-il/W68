@@ -168,7 +168,7 @@ class ShopeeService
             ->withOptions(['verify' => false]);
     }
 
-    private function enrichItems(array $itemIds): array
+    private function enrichItems(array $itemIds, ?array &$errorInfo = null): array
     {
         if (empty($itemIds)) return [];
 
@@ -178,9 +178,14 @@ class ShopeeService
         ]);
 
         if (($baseResult['success'] ?? false) !== true) {
+            $errorInfo = [
+                'error' => $baseResult['error'] ?? 'Unknown Shopee error',
+                'reauthorization_required' => (bool) ($baseResult['reauthorization_required'] ?? false),
+                'reauthorize_url' => $baseResult['reauthorize_url'] ?? null,
+            ];
             Log::warning('Shopee item enrichment failed.', [
                 'item_count' => count($itemIds),
-                'error' => $baseResult['error'] ?? 'Unknown Shopee error',
+                'error' => $errorInfo['error'],
             ]);
             return [];
         }
@@ -235,8 +240,23 @@ class ShopeeService
         }
 
         $products = [];
+        $chunkError = null;
         foreach ($itemIds->chunk(50) as $chunk) {
-            $products = array_merge($products, $this->enrichItems($chunk->all()));
+            $errorInfo = null;
+            $products = array_merge($products, $this->enrichItems($chunk->all(), $errorInfo));
+            if ($errorInfo !== null && $chunkError === null) {
+                $chunkError = $errorInfo;
+            }
+        }
+
+        if ($chunkError !== null) {
+            return [
+                'success' => false,
+                'error' => $chunkError['error'] ?? 'Shopee item lookup failed.',
+                'products' => $products,
+                'reauthorization_required' => (bool) ($chunkError['reauthorization_required'] ?? false),
+                'reauthorize_url' => $chunkError['reauthorize_url'] ?? null,
+            ];
         }
 
         return [
@@ -283,6 +303,31 @@ class ShopeeService
         ];
     }
 
+    public function getModelList($itemId): array
+    {
+        if (!$this->isReady()) {
+            return [
+                'success' => false,
+                'error' => 'Shopee API not configured. Missing: ' . implode(', ', $this->getMissingCredentials()),
+                'models' => [],
+            ];
+        }
+
+        $result = $this->signedRequest('/api/v2/product/get_model_list', [
+            'item_id' => (int) $itemId,
+        ]);
+
+        if (($result['success'] ?? false) !== true) {
+            return $result + ['models' => []];
+        }
+
+        return [
+            'success' => true,
+            'models' => is_array($result['data']['model'] ?? null) ? $result['data']['model'] : [],
+            'data' => $result['data'] ?? [],
+        ];
+    }
+
     public function updateItemPrice($itemId, float $price, ?int $modelId = null): array
     {
         if (!$this->isReady()) {
@@ -306,7 +351,7 @@ class ShopeeService
         ], 'POST');
     }
 
-    public function updateItemStock(int $itemId, int $stock, ?int $modelId = null): array
+    public function updateItemStock(int $itemId, int $stock, ?int $modelId = null, ?string $locationId = null): array
     {
         if (!$this->isReady()) {
             return [
@@ -316,8 +361,14 @@ class ShopeeService
             ];
         }
 
+        $sellerStock = ['stock' => max(0, $stock)];
+        $locationId = trim((string) ($locationId ?? ''));
+        if ($locationId !== '') {
+            $sellerStock['location_id'] = $locationId;
+        }
+
         $stockEntry = [
-            'seller_stock' => [['stock' => max(0, $stock)]],
+            'seller_stock' => [$sellerStock],
         ];
 
         if ($modelId !== null) {

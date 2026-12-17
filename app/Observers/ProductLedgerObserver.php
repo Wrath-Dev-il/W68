@@ -2,7 +2,6 @@
 
 namespace App\Observers;
 
-use App\Jobs\SyncShopeeProductInventory;
 use App\Models\ProductLedger;
 use App\Services\ProductStockSyncService;
 use Illuminate\Support\Facades\DB;
@@ -13,17 +12,6 @@ class ProductLedgerObserver
     public function created(ProductLedger $ledger): void
     {
         $this->syncAfterLedgerCommit([$ledger->product_id], 'created', (int) ($ledger->id ?? 0));
-
-        if (!config('services.shopee.auto_stock_sync', false)) {
-            Log::info('[SHOPEE STOCK SYNC] Observer skipped - automatic stock sync is disabled.', [
-                'product_id' => $ledger->product_id,
-            ]);
-            return;
-        }
-
-        SyncShopeeProductInventory::dispatch($ledger->product_id)
-            ->onQueue('shopee-stock')
-            ->afterCommit();
     }
 
     public function updated(ProductLedger $ledger): void

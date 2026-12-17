@@ -34,7 +34,10 @@
         <button onclick="switchTab('system')" id="tab-system" class="tab-btn px-4 py-2 rounded-lg bg-maroon-900 text-white text-[10px] font-black uppercase tracking-widest">System Product</button>
         <button onclick="switchTab('online')" id="tab-online" class="tab-btn px-4 py-2 rounded-lg bg-white border border-slate-200 text-slate-600 text-[10px] font-black uppercase tracking-widest">Online Product</button>
         <button onclick="switchTab('converted')" id="tab-converted" class="tab-btn px-4 py-2 rounded-lg bg-white border border-slate-200 text-slate-600 text-[10px] font-black uppercase tracking-widest">Converted Product</button>
-        <p id="sync-shopee-prices-status" class="ml-auto basis-full text-[10px] font-black uppercase tracking-widest text-slate-400 sm:basis-auto">Shopee stock sync: checking...</p>
+        <div class="ml-auto flex flex-wrap items-center gap-2 basis-full sm:basis-auto sm:justify-end">
+            <p id="sync-shopee-prices-status" class="text-[10px] font-black uppercase tracking-widest text-slate-400">Shopee stock sync: checking...</p>
+            <button type="button" onclick="syncShopeeStockNow()" id="btn-sync-shopee-stock-now" class="px-3 py-1.5 rounded-lg bg-maroon-900 hover:bg-maroon-800 text-white text-[10px] font-black uppercase tracking-widest transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Sync Stock Now</button>
+        </div>
     </div>
 
     <div id="tab-system-content" class="tab-content">
@@ -503,6 +506,59 @@ function refreshShopeeSyncStatus() {
         })
         .finally(() => {
             shopeeSyncRefreshInFlight = false;
+        });
+}
+
+let shopeeManualSyncInFlight = false;
+
+function syncShopeeStockNow() {
+    if (shopeeManualSyncInFlight) return;
+    shopeeManualSyncInFlight = true;
+    const btn = document.getElementById('btn-sync-shopee-stock-now');
+    const originalLabel = btn ? btn.textContent : 'Sync Stock Now';
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Syncing...';
+    }
+    setShopeeSyncStatus('Shopee stock sync: syncing all linked products...', null);
+
+    fetch(routeBase + '/shopee-sync-auto', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || ''
+        }
+    })
+        .then(response => response.json())
+        .then(syncData => {
+            if (syncData.locked) {
+                setShopeeSyncStatus('Shopee stock sync: already running in the background. Checking again in 15s...', null);
+                scheduleShopeeSyncRetry(15);
+                return;
+            }
+
+            const status = normalizeShopeeSyncStatusPayload({
+                ...syncData,
+                fallback: syncData.fallback || (syncData.status?.mode === 'fallback' ? syncData.status : null),
+            }, syncData.status || null);
+            const syncCountdownSeconds = resolveShopeeCountdownSeconds(syncData, status.fallback || status.latest);
+            setShopeeSyncStatus(formatShopeeSyncStatus(status, syncData.message || 'Shopee stock sync finished.'), syncCountdownSeconds);
+            if (syncData.ran) {
+                loadDashboardCounts();
+                loadSystem();
+                loadOnline();
+                loadConverted();
+            }
+        })
+        .catch(error => {
+            setShopeeSyncStatus('Shopee stock sync: ' + (error.message || 'manual sync failed'), null);
+        })
+        .finally(() => {
+            shopeeManualSyncInFlight = false;
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = originalLabel;
+            }
         });
 }
 

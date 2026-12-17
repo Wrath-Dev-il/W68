@@ -28,6 +28,8 @@ class ProductStockSyncService
 
         $current = (int) $current;
         if ($current === $balance) {
+            self::queueShopeeStockSync([$productId], 'product_stock_sync');
+
             return $balance;
         }
 
@@ -46,6 +48,7 @@ class ProductStockSyncService
         ]);
 
         self::clearProductMasterStatsCache();
+        self::queueShopeeStockSync([$productId], 'product_stock_sync');
 
         return $balance;
     }
@@ -95,13 +98,17 @@ class ProductStockSyncService
         $synced = 0;
         $chunkSize = max(1, $chunkSize);
 
-        collect($productIds)
+        $normalizedIds = collect($productIds)
             ->map(fn ($id) => (int) $id)
             ->filter(fn ($id) => $id > 0)
             ->unique()
-            ->values()
+            ->values();
+
+        $changedProductIds = [];
+
+        $normalizedIds
             ->chunk($chunkSize)
-            ->each(function ($chunk) use (&$synced) {
+            ->each(function ($chunk) use (&$synced, &$changedProductIds) {
                 $ids = $chunk->values()->all();
                 if ($ids === []) {
                     return;
@@ -126,6 +133,10 @@ class ProductStockSyncService
                     return;
                 }
 
+                foreach (array_keys($changes) as $changedId) {
+                    $changedProductIds[] = (int) $changedId;
+                }
+
                 // IDs and stock values are explicitly cast to integers, so the
                 // CASE expression is safe and updates the whole chunk in one
                 // masterlist query without reaching into the ledger database.
@@ -142,6 +153,11 @@ class ProductStockSyncService
             });
 
         self::clearProductMasterStatsCache();
+
+        $shopeeTargetIds = $normalizedIds->count() <= 200
+            ? $normalizedIds->all()
+            : array_values(array_unique($changedProductIds));
+        self::queueShopeeStockSync($shopeeTargetIds, 'product_stock_sync_batch');
 
         return $synced;
     }
@@ -200,5 +216,26 @@ class ProductStockSyncService
     {
         Cache::forget('admin_product_master_stats_v4');
         Cache::forget('admin_product_master_stats_v3');
+    }
+
+    /**
+     * Queue linked-product stock pushes to Shopee without failing local ERP stock syncs.
+     */
+    private static function queueShopeeStockSync(array $productIds, string $source): void
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $productIds), fn ($id) => $id > 0)));
+        if ($ids === []) {
+            return;
+        }
+
+        try {
+            ShopeeStockSyncService::queueProducts($ids, $source);
+        } catch (\Throwable $e) {
+            Log::warning('[SHOPEE STOCK SYNC] Non-blocking hook error during ProductStockSyncService.', [
+                'source' => $source,
+                'product_ids' => $ids,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 }
