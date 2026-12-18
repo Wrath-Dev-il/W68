@@ -7,6 +7,7 @@ use App\Models\OnlineProduct;
 use App\Models\ProductLedger;
 use App\Services\OnlineReportProductLedgerSyncService;
 use App\Services\ProductStockSyncService;
+use App\Services\ShopeePriceSyncService;
 use App\Services\ShopeeService;
 use App\Services\ShopeeStockSyncService;
 use Illuminate\Http\Client\Request as HttpRequest;
@@ -14,6 +15,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -67,10 +69,17 @@ class ShopeeStockSyncTest extends TestCase
 
         Cache::forget('shopee-stock-sync');
         Cache::forget('shopee-inventory-reconciliation');
+        Cache::forget('shopee_sync_status:v1');
     }
 
     protected function tearDown(): void
     {
+        File::clearResolvedInstances();
+        Cache::forget('shopee_sync_status:v1');
+        $statusFile = storage_path('app/shopee-price-sync-status.json');
+        if (is_file($statusFile)) {
+            @unlink($statusFile);
+        }
         if ($this->originalCredentialRow !== null && isset($this->originalCredentialRow['id'])) {
             try {
                 $restore = $this->originalCredentialRow;
@@ -1031,5 +1040,38 @@ class ShopeeStockSyncTest extends TestCase
         $this->assertGreaterThan(100, (int) ($status['summary']['updated_shopee_items'] ?? 0));
         $this->assertCount(1, $status['summary']['errors'] ?? []);
         $this->assertStringContainsString('SHOPEE-' . $poisonedItemId, (string) ($status['summary']['errors'][0] ?? ''));
+    }
+
+    public function test_store_status_permission_denied_falls_back_to_cache_without_failing(): void
+    {
+        File::partialMock()
+            ->shouldReceive('isDirectory')->andReturn(true)
+            ->shouldReceive('exists')->andReturn(true)
+            ->shouldReceive('isReadable')->andReturn(false)
+            ->shouldReceive('isWritable')->andReturn(true)
+            ->shouldReceive('put')->andThrow(new \ErrorException('file_put_contents(/app/storage/app/shopee-price-sync-status.json): Failed to open stream: Permission denied'));
+
+        $svc = app(ShopeePriceSyncService::class);
+        $expectedFinishedAt = now('Asia/Manila')->addSeconds(5)->toDateTimeString();
+
+        $svc->storeStatus([
+            'success' => true,
+            'message' => 'checked 304, updated 12, in sync 292',
+            'summary' => [
+                'linked_items_checked' => 304,
+                'updated_shopee_items' => 12,
+                'in_sync_items' => 292,
+                'pending_items' => 0,
+                'errors' => [],
+            ],
+            'mode' => 'stock',
+            'finished_at' => $expectedFinishedAt,
+            'timezone' => 'Asia/Manila',
+        ], 'fallback');
+
+        $latest = $svc->latestStatus();
+        $this->assertTrue((bool) ($latest['success'] ?? false));
+        $this->assertSame('checked 304, updated 12, in sync 292', $latest['message'] ?? null);
+        $this->assertSame($expectedFinishedAt, $latest['finished_at'] ?? null);
     }
 }

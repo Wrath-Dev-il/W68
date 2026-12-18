@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\OnlineProduct;
 use App\Models\Product;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -13,6 +14,7 @@ use Illuminate\Support\Str;
 class ShopeePriceSyncService
 {
     public const FALLBACK_INTERVAL_MINUTES = 1;
+    private const STATUS_CACHE_KEY = 'shopee_sync_status:v1';
 
     public function syncFromShopee(int $pageSize = 50, bool $dryRun = false): array
     {
@@ -516,19 +518,10 @@ class ShopeePriceSyncService
 
     public function latestStatus(): array
     {
-        $path = $this->statusPath();
-        if (!File::exists($path)) {
-            return [
-                'success' => null,
-                'message' => 'Shopee stock sync has not run yet.',
-                'summary' => $this->emptySummary(),
-                'matching_fields' => $this->matchingFields(),
-                'finished_at' => null,
-                'timezone' => 'Asia/Manila',
-            ];
-        }
+        $filePayload = $this->readStatusFilePayload();
+        $cachePayload = $this->readStatusCachePayload();
+        $payload = $this->pickNewerStatusPayload($cachePayload, $filePayload);
 
-        $payload = json_decode((string) File::get($path), true);
         if (is_array($payload)) {
             if (isset($payload['latest']) && is_array($payload['latest'])) {
                 return array_merge($payload['latest'], [
@@ -541,10 +534,29 @@ class ShopeePriceSyncService
             return $payload;
         }
 
+        $path = $this->statusPath();
+        $exists = false;
+        try {
+            $exists = File::exists($path);
+        } catch (\Throwable) {
+            $exists = false;
+        }
+
+        if ($exists) {
+            return [
+                'success' => false,
+                'message' => 'Shopee sync status file could not be read.',
+                'summary' => $this->emptySummary(['Invalid status file.']),
+                'matching_fields' => $this->matchingFields(),
+                'finished_at' => null,
+                'timezone' => 'Asia/Manila',
+            ];
+        }
+
         return [
-            'success' => false,
-            'message' => 'Shopee sync status file could not be read.',
-            'summary' => $this->emptySummary(['Invalid status file.']),
+            'success' => null,
+            'message' => 'Shopee stock sync has not run yet.',
+            'summary' => $this->emptySummary(),
             'matching_fields' => $this->matchingFields(),
             'finished_at' => null,
             'timezone' => 'Asia/Manila',
@@ -576,19 +588,93 @@ class ShopeePriceSyncService
 
     public function storeStatus(array $status, string $mode = 'fallback'): void
     {
-        $path = $this->statusPath();
-        File::ensureDirectoryExists(dirname($path));
+        $filePayload = $this->readStatusFilePayload();
+        $cachePayload = $this->readStatusCachePayload();
+        $basePayload = $this->pickNewerStatusPayload($cachePayload, $filePayload);
+
         $existing = [];
-        if (File::exists($path)) {
-            $decoded = json_decode((string) File::get($path), true);
-            if (is_array($decoded)) {
-                $existing = isset($decoded['latest']) ? $decoded : ['latest' => $decoded];
-            }
+        if (is_array($basePayload)) {
+            $existing = isset($basePayload['latest']) ? $basePayload : ['latest' => $basePayload];
         }
 
         $existing['latest'] = $status;
         $existing[$mode] = $status;
-        File::put($path, json_encode($existing, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+
+        try {
+            Cache::put(self::STATUS_CACHE_KEY, $existing, now()->addDays(30));
+        } catch (\Throwable $e) {
+            Log::warning('Unable to persist Shopee sync status in cache.', [
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        $path = $this->statusPath();
+        $dir = dirname($path);
+
+        try {
+            if (!File::isDirectory($dir)) {
+                File::ensureDirectoryExists($dir);
+            }
+
+            $canWrite = File::exists($path) ? is_writable($path) : is_writable($dir);
+            if (!$canWrite) {
+                Log::warning('Shopee sync status file is not writable; stored status in cache instead.', [
+                    'path' => $path,
+                ]);
+                return;
+            }
+
+            $encoded = json_encode($existing, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            if ($encoded !== false) {
+                File::put($path, $encoded);
+                @chmod($path, 0666);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Unable to write Shopee sync status file; stored status in cache instead.', [
+                'path' => $path,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    private function readStatusCachePayload(): ?array
+    {
+        try {
+            $cached = Cache::get(self::STATUS_CACHE_KEY);
+            return is_array($cached) ? $cached : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function readStatusFilePayload(): ?array
+    {
+        $path = $this->statusPath();
+        try {
+            if (!File::exists($path) || !is_readable($path)) {
+                return null;
+            }
+
+            $decoded = json_decode((string) File::get($path), true);
+            return is_array($decoded) ? $decoded : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function pickNewerStatusPayload(?array $first, ?array $second): ?array
+    {
+        if ($first === null) {
+            return $second;
+        }
+        if ($second === null) {
+            return $first;
+        }
+
+        $firstAt = (string) ($first['latest']['finished_at'] ?? $first['finished_at'] ?? '');
+        $secondAt = (string) ($second['latest']['finished_at'] ?? $second['finished_at'] ?? '');
+
+        return strcmp($firstAt, $secondAt) >= 0 ? $first : $second;
     }
 
     public function matchingFields(): array
