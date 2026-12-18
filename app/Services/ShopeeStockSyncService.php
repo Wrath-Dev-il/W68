@@ -522,18 +522,7 @@ class ShopeeStockSyncService
         $stocks = self::resolveAuthoritativeStocks(array_values($linkedProductIds));
         $itemIds = array_values(array_unique(array_map(fn ($e) => (string) $e['item_id'], $linkedEntries)));
 
-        $shopeeStock = [];
-        foreach (array_chunk($itemIds, 50) as $chunk) {
-            $fetched = $service->getProductsByItemIds($chunk);
-            if (($fetched['success'] ?? false) !== true) {
-                throw new \RuntimeException((string) ($fetched['error'] ?? 'Failed to fetch current Shopee stock.'));
-            }
-            foreach (($fetched['products'] ?? []) as $shopeeProduct) {
-                if (isset($shopeeProduct['id'])) {
-                    $shopeeStock[(string) ((int) $shopeeProduct['id'])] = (int) ($shopeeProduct['stock'] ?? 0);
-                }
-            }
-        }
+        [$shopeeStock, $lookupErrorsByItem, $lookupGlobalWarning] = self::fetchShopeeStockMapForItemIds($service, $itemIds);
 
         $checked = 0;
         $updated = 0;
@@ -561,6 +550,7 @@ class ShopeeStockSyncService
             }
 
             $result = self::pushOnlineProductConnection($connection, $target, $service);
+            unset($lookupErrorsByItem[(string) $itemId]);
             if (($result['success'] ?? false) === true) {
                 $updated++;
             } else {
@@ -570,6 +560,13 @@ class ShopeeStockSyncService
                     break;
                 }
             }
+        }
+
+        foreach ($lookupErrorsByItem as $itemIdKey => $lookupError) {
+            $errors[] = 'SHOPEE-' . $itemIdKey . ': ' . $lookupError;
+        }
+        if ($lookupGlobalWarning !== null && $errors === [] && $updated === 0) {
+            $errors[] = $lookupGlobalWarning;
         }
 
         $message = "checked {$checked}, updated {$updated}, in sync {$inSync}";
@@ -652,6 +649,97 @@ class ShopeeStockSyncService
             ->get(['id', 'product_id', 'product_code', 'sku', 'is_converted'])
             ->filter(fn (OnlineProduct $conn) => self::extractItemId($conn) !== null)
             ->values();
+    }
+
+    /**
+     * Fetch live Shopee stock per item_id in chunks, splitting failing chunks so
+     * a single deleted or problematic Shopee listing does not abort the rest.
+     *
+     * @param  array<int,string>  $itemIds
+     * @return array{0:array<string,int>,1:array<string,string>,2:?string}
+     */
+    private static function fetchShopeeStockMapForItemIds(ShopeeService $service, array $itemIds): array
+    {
+        $shopeeStock = [];
+        $itemErrors = [];
+        $globalWarning = null;
+
+        foreach (array_chunk($itemIds, 25) as $chunk) {
+            $fetched = $service->getProductsByItemIds($chunk);
+            if (($fetched['success'] ?? false) === true) {
+                self::recordFetchedProducts($shopeeStock, $fetched['products'] ?? []);
+                continue;
+            }
+
+            if (!empty($fetched['reauthorization_required'])) {
+                throw new \RuntimeException((string) ($fetched['error'] ?? 'Shopee reauthorization required.'));
+            }
+
+            // Split failed chunks down to sub-batches of 5 so one bad item_id is isolated.
+            $subSuccessCount = 0;
+            $failedSubChunks = [];
+            foreach (array_chunk($chunk, 5) as $subChunk) {
+                $subFetched = $service->getProductsByItemIds($subChunk);
+                if (($subFetched['success'] ?? false) === true) {
+                    $subSuccessCount++;
+                    self::recordFetchedProducts($shopeeStock, $subFetched['products'] ?? []);
+                    continue;
+                }
+
+                if (!empty($subFetched['reauthorization_required'])) {
+                    throw new \RuntimeException((string) ($subFetched['error'] ?? 'Shopee reauthorization required.'));
+                }
+
+                $failedSubChunks[] = [
+                    'ids' => $subChunk,
+                    'error' => (string) ($subFetched['error'] ?? 'Shopee item lookup failed.'),
+                ];
+            }
+
+            // If every single sub-chunk failed, Shopee's batch read API is transiently degraded;
+            // skip extra batch pre-reads and let per-item stock pushes proceed directly.
+            if ($subSuccessCount === 0 && count($failedSubChunks) > 1) {
+                $globalWarning = (string) ($fetched['error'] ?? $failedSubChunks[0]['error'] ?? 'Failed to fetch current Shopee stock.');
+                Log::warning('[SHOPEE STOCK SYNC] Bulk base-info read degraded; continuing with direct stock pushes.', [
+                    'error' => $globalWarning,
+                ]);
+                break;
+            }
+
+            foreach ($failedSubChunks as $failedSub) {
+                if (count($failedSub['ids']) === 1) {
+                    $singleId = (string) $failedSub['ids'][0];
+                    $itemErrors[$singleId] = $failedSub['error'];
+                    continue;
+                }
+
+                foreach ($failedSub['ids'] as $singleId) {
+                    $singleFetched = $service->getProductsByItemIds([(string) $singleId]);
+                    if (($singleFetched['success'] ?? false) === true) {
+                        self::recordFetchedProducts($shopeeStock, $singleFetched['products'] ?? []);
+                    } elseif (!empty($singleFetched['reauthorization_required'])) {
+                        throw new \RuntimeException((string) ($singleFetched['error'] ?? 'Shopee reauthorization required.'));
+                    } else {
+                        $itemErrors[(string) $singleId] = (string) ($singleFetched['error'] ?? 'Shopee item lookup failed.');
+                    }
+                }
+            }
+        }
+
+        return [$shopeeStock, $itemErrors, $globalWarning];
+    }
+
+    /**
+     * @param  array<string,int>  $shopeeStock
+     * @param  array<int,array<string,mixed>>  $products
+     */
+    private static function recordFetchedProducts(array &$shopeeStock, array $products): void
+    {
+        foreach ($products as $shopeeProduct) {
+            if (isset($shopeeProduct['id'])) {
+                $shopeeStock[(string) ((int) $shopeeProduct['id'])] = (int) ($shopeeProduct['stock'] ?? 0);
+            }
+        }
     }
 
     /**

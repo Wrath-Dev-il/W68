@@ -908,4 +908,128 @@ class ShopeeStockSyncTest extends TestCase
                 && (int) ($data['stock_list'][0]['seller_stock'][0]['stock'] ?? -1) === 19;
         });
     }
+
+    public function test_transient_error_internal_retries_and_poisoned_batch_isolates_bad_item(): void
+    {
+        $poisonedItemId = 997000099;
+        $healthyProductId = $this->createSyntheticProduct(27, 'HEALTHY');
+        $this->linkSyntheticOnlineProduct($healthyProductId, 997000001, 'TEST-HEALTHY-SKU');
+        $poisonedProductId = $this->createSyntheticProduct(12, 'POISON');
+        $this->linkSyntheticOnlineProduct($poisonedProductId, $poisonedItemId, 'TEST-POISON-SKU');
+
+        foreach ([[$healthyProductId, 27], [$poisonedProductId, 12]] as [$pid, $qty]) {
+            $lid = DB::connection('ledger')->table('product_ledgers')->insertGetId([
+                'product_id' => $pid,
+                'transaction_type' => 'Purchase Order',
+                'date' => '2026-12-10',
+                'transaction_number' => 'TEST-PO-' . $pid,
+                'reference_number' => 'TEST-REF-' . $pid,
+                'entity_name' => 'Supplier',
+                'quantity_in' => $qty,
+                'quantity_out' => 0,
+                'balance_stock' => $qty,
+                'oum' => 'PCS',
+                'price' => 0,
+                'cost' => 50,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            $this->createdLedgerIds[] = (int) $lid;
+        }
+
+        $updateAttemptCount = 0;
+
+        Http::fake(function (HttpRequest $request) use ($poisonedItemId, &$updateAttemptCount) {
+            $url = $request->url();
+            $path = (string) parse_url($url, PHP_URL_PATH);
+
+            if (str_contains($path, '/api/v2/product/get_item_base_info')) {
+                $rawQuery = (string) parse_url($url, PHP_URL_QUERY);
+                $ids = [];
+                if (preg_match_all('/(?:^|&)item_id_list(?:%5B%5D|\[\])?=([^&]+)/i', $rawQuery, $matches)) {
+                    foreach ($matches[1] as $rawVal) {
+                        foreach (explode(',', urldecode($rawVal)) as $piece) {
+                            $id = (int) trim($piece);
+                            if ($id > 0) {
+                                $ids[] = $id;
+                            }
+                        }
+                    }
+                }
+                $ids = array_values(array_unique($ids));
+
+                if (in_array($poisonedItemId, $ids, true)) {
+                    return Http::response([
+                        'error' => 'product.error_internal',
+                        'message' => 'system busy,please try again leater',
+                    ], 200);
+                }
+
+                $list = [];
+                foreach ($ids as $id) {
+                    $list[] = [
+                        'item_id' => $id,
+                        'item_name' => 'Shopee Item ' . $id,
+                        'has_model' => false,
+                        'stock_info_v2' => [
+                            'seller_stock' => [['location_id' => '', 'stock' => 999999]],
+                        ],
+                    ];
+                }
+
+                return Http::response([
+                    'error' => '',
+                    'message' => '',
+                    'response' => ['item_list' => $list],
+                ], 200);
+            }
+
+            if (str_contains($path, '/api/v2/product/update_stock')) {
+                $payload = $request->data();
+                $itemId = (int) ($payload['item_id'] ?? 0);
+
+                // First push to 997000001 transiently fails with error_internal, then retry succeeds!
+                if ($itemId === 997000001 && $updateAttemptCount === 0) {
+                    $updateAttemptCount++;
+
+                    return Http::response([
+                        'error' => 'product.error_internal',
+                        'message' => 'system busy,please try again leater',
+                    ], 200);
+                }
+
+                if ($itemId === $poisonedItemId) {
+                    return Http::response([
+                        'error' => 'product.error_internal',
+                        'message' => 'system busy,please try again leater',
+                    ], 200);
+                }
+
+                $updateAttemptCount++;
+
+                return Http::response([
+                    'error' => '',
+                    'message' => '',
+                    'response' => [
+                        'success_list' => [['item_id' => $itemId, 'model_id' => 0]],
+                        'failure_list' => [],
+                    ],
+                ], 200);
+            }
+
+            return Http::response(['error' => '', 'response' => []], 200);
+        });
+
+        // 1. Transient retry recovers single-item push without failing.
+        $singlePush = ShopeeStockSyncService::syncProducts([$healthyProductId], 'retry_test', true);
+        $this->assertTrue($singlePush['success']);
+        $this->assertSame(1, $singlePush['pushed']);
+
+        // 2. Full reconciliation isolates poisoned item 997000099 instead of throwing RuntimeException.
+        $status = ShopeeStockSyncService::reconcileAllLinkedProducts(null, 0);
+        $this->assertFalse($status['success']);
+        $this->assertGreaterThan(100, (int) ($status['summary']['updated_shopee_items'] ?? 0));
+        $this->assertCount(1, $status['summary']['errors'] ?? []);
+        $this->assertStringContainsString('SHOPEE-' . $poisonedItemId, (string) ($status['summary']['errors'][0] ?? ''));
+    }
 }

@@ -567,7 +567,8 @@ class ShopeeService
         string $path,
         array $params = [],
         string $method = 'GET',
-        bool $allowTokenRefresh = true
+        bool $allowTokenRefresh = true,
+        int $transientRetries = 1
     ): array {
         if (!$this->ensureAccessTokenFresh()) {
             if ($this->requiresReauthorization()) {
@@ -619,36 +620,50 @@ class ShopeeService
 
             if (!$response->successful()) {
                 $errorCode = (string) ($data['error'] ?? '');
+                $errorMsg = (string) ($data['message'] ?? '');
                 if ($allowTokenRefresh && $this->isInvalidAccessTokenError($errorCode)) {
                     if ($this->refreshAccessToken(true)) {
-                        return $this->signedRequest($path, $params, $method, false);
+                        return $this->signedRequest($path, $params, $method, false, $transientRetries);
                     }
                     if ($this->requiresReauthorization()) {
                         return $this->authorizationFailureResult();
                     }
                 }
 
+                if ($transientRetries > 0 && ($response->status() === 429 || $response->status() >= 500 || $this->isTransientError($errorCode, $errorMsg))) {
+                    usleep(250000);
+                    return $this->signedRequest($path, $params, $method, $allowTokenRefresh, $transientRetries - 1);
+                }
+
                 return [
                     'success' => false,
                     'error' => 'Shopee API error: ' . $this->safeResponseError($response->body()),
+                    'error_code' => $errorCode,
                     'data' => [],
                 ];
             }
 
             if (!empty($data['error'])) {
                 $errorCode = (string) $data['error'];
+                $errorMsg = (string) ($data['message'] ?? '');
                 if ($allowTokenRefresh && $this->isInvalidAccessTokenError($errorCode)) {
                     if ($this->refreshAccessToken(true)) {
-                        return $this->signedRequest($path, $params, $method, false);
+                        return $this->signedRequest($path, $params, $method, false, $transientRetries);
                     }
                     if ($this->requiresReauthorization()) {
                         return $this->authorizationFailureResult();
                     }
                 }
 
+                if ($transientRetries > 0 && $this->isTransientError($errorCode, $errorMsg)) {
+                    usleep(250000);
+                    return $this->signedRequest($path, $params, $method, $allowTokenRefresh, $transientRetries - 1);
+                }
+
                 return [
                     'success' => false,
-                    'error' => 'Shopee API: ' . $errorCode . ' - ' . (string) ($data['message'] ?? ''),
+                    'error' => 'Shopee API: ' . $errorCode . ' - ' . $errorMsg,
+                    'error_code' => $errorCode,
                     'data' => [],
                 ];
             }
@@ -677,6 +692,19 @@ class ShopeeService
     private function isInvalidAccessTokenError(?string $errorCode): bool
     {
         return in_array($errorCode, ['invalid_access_token', 'invalid_acceess_token'], true);
+    }
+
+    private function isTransientError(string $errorCode, string $message): bool
+    {
+        $codeLower = strtolower(trim($errorCode));
+        $msgLower = strtolower(trim($message));
+
+        return str_contains($codeLower, 'error_internal')
+            || str_contains($codeLower, 'error_system')
+            || str_contains($codeLower, 'error_network')
+            || str_contains($codeLower, 'rate_limit')
+            || str_contains($msgLower, 'system busy')
+            || str_contains($msgLower, 'try again');
     }
 
     public function searchProducts(int $page = 1, int $pageSize = 10): array
