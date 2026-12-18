@@ -2312,7 +2312,13 @@ Route::prefix('special')->name('special.')->group(function () {
 
     Route::match(['GET', 'POST'], '/master-list/product-master/delete/{id}', fn ($id) => hatdogRegularProxyToAdminRoute('admin.prod-master.delete', ['id' => $id]))->name('prod-master.delete');
     Route::match(['GET', 'POST'], '/master-list/product-master/ledger/{id}', fn ($id) => hatdogRegularProxyToAdminRoute('admin.prod-master.ledger', ['id' => $id]))->name('prod-master.ledger');
-    Route::match(['GET', 'POST'], '/master-list/product-master/select', fn () => hatdogRegularProxyToAdminRoute('admin.prod-master.select'))->name('prod-master.select');
+    Route::match(['GET', 'POST'], '/master-list/product-master/select', function () {
+        if (!session('user')) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
+
+        return response()->json(['success' => false, 'message' => 'Catalog selection is view-only for Special Users.'], 403);
+    })->name('prod-master.select');
     Route::match(['GET', 'POST'], '/master-list/product-master/reorder-level', fn () => hatdogRegularProxyToAdminRoute('admin.prod-master.reorder-level'))->name('prod-master.reorder-level');
     Route::match(['GET', 'POST'], '/master-list/product-master/catalog', fn () => hatdogRegularProxyToAdminRoute('admin.prod-master.catalog'))->name('prod-master.catalog');
     Route::match(['GET', 'POST'], '/master-list/product-master/price-list', fn () => hatdogRegularProxyToAdminRoute('admin.prod-master.price-list'))->name('prod-master.price-list');
@@ -7836,6 +7842,10 @@ Route::get('/admin/masterlist/product/ledger/{id}', function ($id) {
 Route::post('/admin/masterlist/product/select', function (Request $request) {
     $user = session('user');
     if (!$user) return response()->json(['error' => 'Unauthorized'], 403);
+    $accountType = (int) (is_array($user) ? ($user['account_type'] ?? 0) : ($user->account_type ?? 0));
+    if ($accountType === 3) {
+        return response()->json(['success' => false, 'message' => 'Catalog selection is view-only for Special Users.'], 403);
+    }
 
     try {
         $validator = Validator::make($request->all(), [

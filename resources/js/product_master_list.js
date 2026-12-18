@@ -1192,7 +1192,9 @@ function renderProductTable() {
             } catch(e) { firstImg = normalizeProductImage(product.Product_Picture); }
         }
 
-        const isSelected = product.is_selected_for_report || false;
+        const isSelected = product.is_selected_for_report === true || product.is_selected_for_report === 1 || String(product.is_selected_for_report ?? '') === '1';
+        const isCatalogCheckboxReadOnly = Boolean(window.productMasterCheckboxReadOnly);
+        const catalogTitle = isSelected ? 'In Catalog (View Only)' : 'Not in Catalog (View Only)';
         const restockValue = getProductRestockLevel(product);
         const restockLevel = restockValue === null ? null : Number(restockValue);
         const onHand = Number(product.on_hand ?? 0);
@@ -1200,10 +1202,12 @@ function renderProductTable() {
         const lowStockRowClass = currentTab === 'all' && isLowStock ? 'product-low-stock-row' : '';
 
         return `
-            <tr class="${lowStockRowClass} hover:bg-slate-50/60 table-row-animate transition-colors cursor-pointer group" onclick="if(!event.target.closest('button') && !event.target.closest('input')) viewProduct(${index})">
+            <tr class="${lowStockRowClass} hover:bg-slate-50/60 table-row-animate transition-colors cursor-pointer group" onclick="if(!event.target.closest('button') && !event.target.closest('input') && !event.target.closest('[data-readonly-checkbox]')) viewProduct(${index})">
                 ${window.productMasterWarehouseReadOnly ? '' : `
-                <td class="py-3 px-4 text-center align-middle">
-                    <input type="checkbox" class="rounded border-slate-300 product-checkbox" value="${product.id}" ${isSelected ? 'checked' : ''} onchange="window.handleRowSelect(this, ${product.id})">
+                <td class="py-3 px-4 text-center align-middle" ${isCatalogCheckboxReadOnly ? `title="${catalogTitle}"` : ''}>
+                    ${isCatalogCheckboxReadOnly
+                        ? `<span data-readonly-checkbox="1" class="inline-flex items-center justify-center cursor-not-allowed" title="${catalogTitle}"><input type="checkbox" class="rounded border-slate-300 product-checkbox catalog-readonly-checkbox pointer-events-none" value="${product.id}" ${isSelected ? 'checked' : ''} disabled aria-label="${catalogTitle}"></span>`
+                        : `<input type="checkbox" class="rounded border-slate-300 product-checkbox" value="${product.id}" ${isSelected ? 'checked' : ''} onchange="window.handleRowSelect(this, ${product.id})">`}
                 </td>
                 `}
                 <td class="py-3 px-4 text-center align-middle relative">
@@ -1608,6 +1612,10 @@ window.renderPreviewGrid = function(mode = 'add') {
 }
 
 window.handleRowSelect = async function(checkbox, productId) {
+    if (window.productMasterCheckboxReadOnly) {
+        if (checkbox && typeof checkbox.checked === 'boolean') checkbox.checked = !checkbox.checked;
+        return;
+    }
     // Ignore if pending action already exists
     if (window._pendingCheckboxAction) return;
 
@@ -1649,6 +1657,10 @@ window.handleRowSelect = async function(checkbox, productId) {
 }
 
 window.handleSelectAll = async function(checkbox) {
+    if (window.productMasterCheckboxReadOnly) {
+        if (checkbox && typeof checkbox.checked === 'boolean') checkbox.checked = !checkbox.checked;
+        return;
+    }
     // Ignore if pending action already exists
     if (window._pendingCheckboxAction) return;
 
@@ -2887,6 +2899,7 @@ window.loadPricelistCodeGroups = async function() {
             return;
         }
 
+        const isCatalogCheckboxReadOnly = Boolean(window.productMasterCheckboxReadOnly);
         container.innerHTML = groups.map((group, index) => {
             const code = String(group.pricelist_code || '').trim();
             const total = Number(group.total_count || 0);
@@ -2894,15 +2907,15 @@ window.loadPricelistCodeGroups = async function() {
             const checked = total > 0 && selected >= total;
 
             return `
-                <label class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 cursor-pointer hover:border-maroon/30 hover:bg-maroon/5 transition-all">
+                <label class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 ${isCatalogCheckboxReadOnly ? 'cursor-not-allowed opacity-90' : 'cursor-pointer hover:border-maroon/30 hover:bg-maroon/5'} transition-all" ${isCatalogCheckboxReadOnly ? 'title="Catalog status (View Only)"' : ''}>
                     <input
                         type="checkbox"
-                        class="pricelist-group-checkbox w-4 h-4 accent-maroon cursor-pointer"
+                        class="pricelist-group-checkbox w-4 h-4 ${isCatalogCheckboxReadOnly ? 'catalog-readonly-checkbox pointer-events-none' : 'accent-maroon cursor-pointer'}"
                         data-pricelist-code="${escapeHtml(code)}"
                         data-total-count="${total}"
                         data-selected-count="${selected}"
                         ${checked ? 'checked' : ''}
-                        onchange="togglePricelistGroupSelection(this)"
+                        ${isCatalogCheckboxReadOnly ? 'disabled' : 'onchange="togglePricelistGroupSelection(this)"'}
                     >
                     <span class="min-w-0 flex-1 text-[10px] font-black text-slate-700 uppercase tracking-wide break-words">${escapeHtml(code)}</span>
                     <span class="shrink-0 text-[9px] font-bold text-slate-400">${selected}/${total}</span>
@@ -2922,6 +2935,10 @@ window.loadPricelistCodeGroups = async function() {
 };
 
 window.togglePricelistGroupSelection = async function(checkbox) {
+    if (window.productMasterCheckboxReadOnly) {
+        if (checkbox && typeof checkbox.checked === 'boolean') checkbox.checked = !checkbox.checked;
+        return;
+    }
     if (!checkbox || !window.prodRoutes?.select) return;
 
     const code = String(checkbox.dataset.pricelistCode || '').trim();

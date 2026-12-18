@@ -2,8 +2,54 @@
 
 @push('styles')
 <style>
-    .checkbox-col { display: none !important; }
-    #product-tbody td:first-child { display: none !important; }
+    /* W68_SPECIAL_CATALOG_CHECKBOX_READONLY */
+    .catalog-readonly-checkbox {
+        appearance: none;
+        -webkit-appearance: none;
+        width: 15px;
+        height: 15px;
+        border-radius: 0.25rem;
+        border: 1.5px solid #cbd5e1;
+        background-color: #ffffff;
+        display: inline-grid;
+        place-content: center;
+        cursor: not-allowed;
+        vertical-align: middle;
+        opacity: 0.85;
+    }
+    .catalog-readonly-checkbox:checked {
+        background-color: #4A0A15;
+        border-color: #4A0A15;
+    }
+    .catalog-readonly-checkbox:checked::after {
+        content: "";
+        width: 8px;
+        height: 4.5px;
+        border-left: 2px solid #ffffff;
+        border-bottom: 2px solid #ffffff;
+        transform: rotate(-45deg) translateY(-0.5px);
+    }
+    .catalog-readonly-checkbox:indeterminate {
+        background-color: #4A0A15;
+        border-color: #4A0A15;
+    }
+    .catalog-readonly-checkbox:indeterminate::after {
+        content: "";
+        width: 8px;
+        height: 2px;
+        background-color: #ffffff;
+    }
+    #product-tbody tr.product-low-stock-row .catalog-readonly-checkbox {
+        border-color: rgba(250, 204, 21, 0.75);
+        background-color: rgba(255, 255, 255, 0.08);
+    }
+    #product-tbody tr.product-low-stock-row .catalog-readonly-checkbox:checked {
+        background-color: #facc15;
+        border-color: #facc15;
+    }
+    #product-tbody tr.product-low-stock-row .catalog-readonly-checkbox:checked::after {
+        border-color: #3f0718;
+    }
 </style>
 @endpush
 
@@ -28,6 +74,7 @@
         'pricelistGroups': '{{ route("special.prod-master.pricelist-groups") }}'
     };
     window.productMasterViewEditor = true;
+    window.productMasterCheckboxReadOnly = true;
 </script>
 <!-- Dashboard Content for Product Master List -->
 <div id="page-prod-master-root" class="space-y-8 animate-fade-in">
@@ -143,7 +190,7 @@
             <table class="w-full text-left border-collapse table-fixed min-w-[2050px]">
                 <thead>
                     <tr class="border-b border-slate-100 bg-slate-50/20 text-slate-400 text-[10px] font-bold uppercase tracking-wider">
-                        <th class="py-2.5 px-4 text-center w-[50px] checkbox-col"><input type="checkbox" id="select-all-checkbox" class="rounded border-slate-300" onclick="handleSelectAll(this)"></th>
+                        <th class="py-2.5 px-2 text-center w-[64px]" title="Catalog status (view only)">Catalog</th>
                         <th class="py-2.5 px-4 w-[80px]">Picture</th>
                         <th class="py-2.5 px-4 w-[210px] sortable-header" data-sort-key="productCode" onclick="window.handleSortClick('productCode')" style="cursor:pointer;user-select:none;">Product Code <span class="sort-indicator">&#8597;</span></th>
                         <th class="py-2.5 px-4 w-[150px] whitespace-nowrap sortable-header" data-sort-key="productCode2" onclick="window.handleSortClick('productCode2')" style="cursor:pointer;user-select:none;">Product Code 2 <span class="sort-indicator">&#8597;</span></th>
@@ -161,7 +208,7 @@
                     </tr>
                     <!-- Column Specific Search Input Row -->
                     <tr class="border-b border-slate-100 bg-slate-50/10">
-                        <th class="px-4 checkbox-col"></th>
+                        <th class="px-2"></th>
                         <th class="px-4"></th>
                         <th class="p-1.5 px-4"><input type="text" data-col="productCode" name="product_code" placeholder="Code..." class="column-search-input py-1 text-[10px] w-full"></th>
                         <th class="p-1.5 px-4 w-[150px]"><input data-col="productCode2" id="search-product-code2" name="search[productCode2]" data-search-key="productCode2" data-field="productCode2" data-column="productCode2" type="text" placeholder="Code 2..." class="column-search-input py-1 text-[10px] w-full"></th>
@@ -1044,8 +1091,8 @@
                     <div class="border-t border-slate-100 pt-4">
                         <div class="flex items-center justify-between gap-3 mb-3">
                             <div>
-                                <p class="text-[10px] font-black text-slate-600 uppercase tracking-widest">Select by Pricelist Code</p>
-                                <p class="mt-1 text-[9px] text-slate-400 font-semibold">Check a group to select every product under that exact code across the checked Pricelist Code fields and all pages.</p>
+                                <p class="text-[10px] font-black text-slate-600 uppercase tracking-widest">Catalog by Pricelist Code (View Only)</p>
+                                <p class="mt-1 text-[9px] text-slate-400 font-semibold">Shows how many products under each exact Pricelist Code are included in the catalog (view only).</p>
                             </div>
                             <button type="button" onclick="loadPricelistCodeGroups()" class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[9px] font-bold text-slate-500 hover:text-maroon hover:border-maroon/20">
                                 <i data-lucide="refresh-cw" class="w-3 h-3"></i>
