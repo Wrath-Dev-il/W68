@@ -1074,4 +1074,174 @@ class ShopeeStockSyncTest extends TestCase
         $this->assertSame('checked 304, updated 12, in sync 292', $latest['message'] ?? null);
         $this->assertSame($expectedFinishedAt, $latest['finished_at'] ?? null);
     }
+
+    public function test_update_item_stock_flags_failure_list_and_retries_transient_item_errors(): void
+    {
+        $productId = $this->createSyntheticProduct(42, 'FAIL-LIST');
+        $this->linkSyntheticOnlineProduct($productId, 998100001, 'SKU-FAIL-LIST');
+
+        $attempt = 0;
+        Http::fake(function (HttpRequest $request) use (&$attempt) {
+            $path = (string) parse_url($request->url(), PHP_URL_PATH);
+            if (!str_contains($path, '/api/v2/product/update_stock')) {
+                return Http::response(['error' => '', 'response' => []], 200);
+            }
+
+            $attempt++;
+            if ($attempt === 1) {
+                // HTTP 200 with empty top-level error, transient failure_list item error -> should retry once and succeed.
+                return Http::response([
+                    'error' => '',
+                    'message' => '',
+                    'response' => [
+                        'success_list' => [],
+                        'failure_list' => [
+                            [
+                                'model_id' => 0,
+                                'failed_code' => 'product.error_internal',
+                                'failed_reason' => 'system busy,please try again leater',
+                            ],
+                        ],
+                    ],
+                ], 200);
+            }
+
+            if ($attempt === 2) {
+                return Http::response([
+                    'error' => '',
+                    'message' => '',
+                    'response' => [
+                        'success_list' => [['model_id' => 0]],
+                        'failure_list' => [],
+                    ],
+                ], 200);
+            }
+
+            // Subsequent attempt returns permanent business failure inside failure_list.
+            return Http::response([
+                'error' => '',
+                'message' => '',
+                'response' => [
+                    'success_list' => [],
+                    'failure_list' => [
+                        [
+                            'model_id' => 0,
+                            'failed_code' => 'product.error_busi',
+                            'failed_reason' => 'stock cannot be less than reserved stock',
+                        ],
+                    ],
+                ],
+            ], 200);
+        });
+
+        /** @var ShopeeService $service */
+        $service = app(ShopeeService::class);
+        $recovered = $service->updateItemStock(998100001, 42);
+        $this->assertTrue($recovered['success'] ?? false);
+        $this->assertSame(2, $attempt);
+
+        $syncResult = ShopeeStockSyncService::syncProducts([$productId], 'failure_list_test', true);
+        $this->assertFalse($syncResult['success']);
+        $this->assertSame(0, $syncResult['pushed']);
+        $this->assertCount(1, $syncResult['errors']);
+        $this->assertStringContainsString('product.error_busi', (string) ($syncResult['errors'][0] ?? ''));
+        $this->assertStringContainsString('reserved stock', (string) ($syncResult['errors'][0] ?? ''));
+    }
+
+    public function test_reconciliation_command_search_force_and_mismatch_diagnostics(): void
+    {
+        $productId = $this->createSyntheticProduct(10954, 'LEAFDIAG');
+        DB::connection('masterlist')
+            ->table('products')
+            ->where('id', $productId)
+            ->update([
+                'description' => 'LeafSpringDiagNeedle998 Assembly',
+            ]);
+        $this->linkSyntheticOnlineProduct($productId, 998000001, 'SKU-LEAF-DIAG-998');
+
+        $ledgerId = (int) DB::connection('ledger')->table('product_ledgers')->insertGetId([
+            'product_id' => $productId,
+            'transaction_type' => 'Purchase Order',
+            'date' => '2026-12-10',
+            'transaction_number' => 'TEST-LEAF-001',
+            'reference_number' => 'TEST-REF-LEAF',
+            'entity_name' => 'Supplier',
+            'quantity_in' => 10627,
+            'quantity_out' => 0,
+            'balance_stock' => 10627,
+            'oum' => 'PCS',
+            'price' => 0,
+            'cost' => 50,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->createdLedgerIds[] = $ledgerId;
+
+        $pushedPayloads = [];
+        $this->fakeShopeeEndpoints(
+            [
+                998000001 => [
+                    'item_id' => 998000001,
+                    'item_name' => 'LeafSpringDiagNeedle998 Shopee',
+                    'has_model' => false,
+                    'stock_info_v2' => [
+                        'seller_stock' => [
+                            ['location_id' => '', 'stock' => 10627],
+                        ],
+                        'summary_info' => [
+                            'total_available_stock' => 10627,
+                        ],
+                    ],
+                ],
+            ],
+            [],
+            function (HttpRequest $request) use (&$pushedPayloads) {
+                $pushedPayloads[] = $request->data();
+
+                return Http::response([
+                    'error' => '',
+                    'message' => '',
+                    'response' => [
+                        'success_list' => [['item_id' => 998000001, 'model_id' => 0]],
+                        'failure_list' => [],
+                    ],
+                ], 200);
+            }
+        );
+
+        // 1. Filtered non-force inspection detects IN_SYNC on ledger_bal vs live_stock AND flags on_hand != ledger_bal.
+        $exitCode = Artisan::call('shopee:sync-inventory-reconciliation', [
+            '--search' => 'LeafSpringDiagNeedle998',
+        ]);
+        $output = Artisan::output();
+
+        $this->assertSame(0, $exitCode);
+        $this->assertCount(0, $pushedPayloads);
+        $this->assertStringContainsString('[IN_SYNC]', $output);
+        $this->assertStringContainsString('products.on_hand=10954', $output);
+        $this->assertStringContainsString('ledger_bal=10627', $output);
+        $this->assertStringContainsString('SHOPEE-998000001 live_stock=10627', $output);
+        $this->assertStringContainsString('Checked: 1, Updated: 0, In sync: 1, Errors: 0', $output);
+        $this->assertStringContainsString('products.on_hand != ledger balance_stock', $output);
+        // Filtered diagnostics must not clobber the cached full-reconciliation status.
+        $latestAfterFiltered = app(ShopeePriceSyncService::class)->latestStatus();
+        $this->assertArrayHasKey('success', $latestAfterFiltered);
+        $this->assertNull($latestAfterFiltered['success']);
+        $this->assertArrayHasKey('finished_at', $latestAfterFiltered);
+        $this->assertNull($latestAfterFiltered['finished_at']);
+
+        // 2. --force pushes authoritative stock even when live Shopee stock matches.
+        $forceExitCode = Artisan::call('shopee:sync-inventory-reconciliation', [
+            '--search' => 'LeafSpringDiagNeedle998',
+            '--force' => true,
+        ]);
+        $forceOutput = Artisan::output();
+
+        $this->assertSame(0, $forceExitCode);
+        $this->assertCount(1, $pushedPayloads);
+        $this->assertSame(998000001, (int) ($pushedPayloads[0]['item_id'] ?? 0));
+        $this->assertSame(10627, (int) ($pushedPayloads[0]['stock_list'][0]['seller_stock'][0]['stock'] ?? -1));
+        $this->assertStringContainsString('[UPDATED]', $forceOutput);
+        $this->assertStringContainsString('Checked: 1, Updated: 1, In sync: 0, Errors: 0', $forceOutput);
+    }
 }

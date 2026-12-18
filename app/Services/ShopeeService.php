@@ -375,10 +375,52 @@ class ShopeeService
             $stockEntry['model_id'] = $modelId;
         }
 
-        return $this->signedRequest('/api/v2/product/update_stock', [
+        $payload = [
             'item_id' => (int) $itemId,
             'stock_list' => [$stockEntry],
-        ], 'POST');
+        ];
+
+        $result = $this->signedRequest('/api/v2/product/update_stock', $payload, 'POST');
+
+        if (($result['success'] ?? false) === true) {
+            $failureList = $result['data']['failure_list'] ?? [];
+            if (is_array($failureList) && $failureList !== []) {
+                $firstFailure = is_array($failureList[0] ?? null) ? $failureList[0] : [];
+                $failedCode = trim((string) ($firstFailure['failed_code'] ?? $firstFailure['error_code'] ?? ''));
+                $failedReason = trim((string) ($firstFailure['failed_reason'] ?? $firstFailure['message'] ?? ''));
+
+                if ($this->isTransientError($failedCode, $failedReason)) {
+                    usleep(250000);
+                    $retry = $this->signedRequest('/api/v2/product/update_stock', $payload, 'POST');
+                    if (($retry['success'] ?? false) === true && empty($retry['data']['failure_list'])) {
+                        return $retry;
+                    }
+                    if (($retry['success'] ?? false) === false) {
+                        return $retry;
+                    }
+                    $result = $retry;
+                    $failureList = $retry['data']['failure_list'] ?? $failureList;
+                    $firstFailure = is_array($failureList[0] ?? null) ? $failureList[0] : $firstFailure;
+                    $failedCode = trim((string) ($firstFailure['failed_code'] ?? $firstFailure['error_code'] ?? $failedCode));
+                    $failedReason = trim((string) ($firstFailure['failed_reason'] ?? $firstFailure['message'] ?? $failedReason));
+                }
+
+                $errorMsg = trim($failedCode . ($failedCode !== '' && $failedReason !== '' ? ' - ' : '') . $failedReason);
+                if ($errorMsg === '') {
+                    $errorMsg = 'Shopee returned a stock update failure entry.';
+                }
+
+                return [
+                    'success' => false,
+                    'error' => 'Shopee API: ' . $errorMsg,
+                    'error_code' => $failedCode,
+                    'failure_list' => $failureList,
+                    'data' => $result['data'] ?? [],
+                ];
+            }
+        }
+
+        return $result;
     }
 
     public function refreshAccessToken(bool $force = false): bool

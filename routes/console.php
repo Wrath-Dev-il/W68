@@ -100,11 +100,18 @@ Artisan::command('shopee:sync-prices {--dry-run : Fetch and match Shopee prices 
     }
 })->purpose('Pull latest Shopee prices into online_products and linked products.price_online.');
 
-Artisan::command('shopee:sync-inventory-reconciliation', function () {
+Artisan::command('shopee:sync-inventory-reconciliation {--product-id= : Sync/inspect one system product ID} {--search= : Filter linked items by code, part number, description, or Shopee ID/name} {--force : Push stock to Shopee even when current Shopee stock appears equal}', function () {
     if (!\App\Services\ShopeeStockSyncService::isAutoSyncEnabled()) {
         $this->warn('Shopee auto stock sync is disabled (SHOPEE_AUTO_STOCK_SYNC=false).');
         return 0;
     }
+
+    $productIdOpt = $this->option('product-id');
+    $onlyProductId = ($productIdOpt !== null && $productIdOpt !== '') ? (int) $productIdOpt : null;
+    $searchOpt = trim((string) ($this->option('search') ?? ''));
+    $search = $searchOpt !== '' ? $searchOpt : null;
+    $forcePush = (bool) $this->option('force');
+    $verboseItems = $onlyProductId !== null || $search !== null;
 
     $lock = Cache::lock('shopee-inventory-reconciliation', 600);
     if (!$lock->get()) {
@@ -113,14 +120,58 @@ Artisan::command('shopee:sync-inventory-reconciliation', function () {
     }
 
     try {
-        $status = \App\Services\ShopeeStockSyncService::reconcileAllLinkedProducts(null, 0);
+        $onItem = null;
+        if ($verboseItems) {
+            $onItem = function (array $row): void {
+                $onHand = $row['on_hand'] ?? 'null';
+                $ledger = $row['ledger_balance'] ?? 'null';
+                $shopeeStock = $row['shopee_stock'] ?? 'null';
+                $extra = [];
+                if (!empty($row['model_id'])) {
+                    $extra[] = 'model=' . $row['model_id'];
+                }
+                if (!empty($row['location_id'])) {
+                    $extra[] = 'loc=' . $row['location_id'];
+                }
+                if (!empty($row['error'])) {
+                    $extra[] = 'err=' . $row['error'];
+                }
+                $suffix = $extra !== [] ? ' (' . implode(', ', $extra) . ')' : '';
+                $this->line(sprintf(
+                    '[%s] pid=%d code="%s" desc="%s" | products.on_hand=%s ledger_bal=%s push=%d | SHOPEE-%d live_stock=%s%s',
+                    strtoupper((string) $row['action']),
+                    (int) $row['product_id'],
+                    (string) $row['product_code'],
+                    mb_substr((string) $row['description'], 0, 40),
+                    (string) $onHand,
+                    (string) $ledger,
+                    (int) $row['target_stock'],
+                    (int) $row['shopee_item_id'],
+                    (string) $shopeeStock,
+                    $suffix
+                ));
+            };
+        }
+
+        $status = \App\Services\ShopeeStockSyncService::reconcileAllLinkedProducts(
+            null,
+            0,
+            $onlyProductId,
+            $search,
+            $forcePush,
+            $onItem
+        );
         $summary = is_array($status['summary'] ?? null) ? $status['summary'] : [];
         $checked = (int) ($summary['linked_items_checked'] ?? 0);
         $updated = (int) ($summary['updated_shopee_items'] ?? 0);
         $inSync = (int) ($summary['in_sync_items'] ?? 0);
+        $mismatches = (int) ($summary['on_hand_ledger_mismatches'] ?? 0);
         $errors = is_array($summary['errors'] ?? null) ? $summary['errors'] : [];
 
         $this->info("Inventory reconciliation complete. Checked: {$checked}, Updated: {$updated}, In sync: {$inSync}, Errors: " . count($errors));
+        if ($mismatches > 0) {
+            $this->warn("Notice: {$mismatches} linked item(s) have masterlist products.on_hand != ledger balance_stock (run with --search=... to inspect or products:sync-ledger-stock to resync on_hand).");
+        }
         if (!empty($status['message'])) {
             $this->line('Status: ' . $status['message']);
         }

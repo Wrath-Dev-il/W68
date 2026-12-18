@@ -485,11 +485,18 @@ class ShopeeStockSyncService
     }
 
     /**
-     * Compare all linked online_products against live Shopee stock and push
-     * any product whose Shopee stock differs from the authoritative system On Hand.
+     * Compare linked online_products against live Shopee stock and push
+     * any product whose Shopee stock differs from the authoritative system On Hand
+     * (or all matching linked products when $forcePush is true).
      */
-    public static function reconcileAllLinkedProducts(?ShopeeService $service = null, int $maxUpdates = 0): array
-    {
+    public static function reconcileAllLinkedProducts(
+        ?ShopeeService $service = null,
+        int $maxUpdates = 0,
+        ?int $onlyProductId = null,
+        ?string $search = null,
+        bool $forcePush = false,
+        ?callable $onItem = null
+    ): array {
         $service = $service ?: app(ShopeeService::class);
         if (!$service->isReady()) {
             throw new \RuntimeException(
@@ -503,9 +510,28 @@ class ShopeeStockSyncService
             );
         }
 
-        $connections = OnlineProduct::on('masterlist')
-            ->whereNotNull('product_id')
-            ->get(['id', 'product_id', 'product_code', 'sku', 'is_converted']);
+        $query = OnlineProduct::on('masterlist')->whereNotNull('product_id');
+        if ($onlyProductId !== null && $onlyProductId > 0) {
+            $query->where('product_id', $onlyProductId);
+        }
+        $connections = $query->get(['id', 'product_id', 'product_code', 'name', 'sku', 'is_converted']);
+
+        $allProductIds = $connections->pluck('product_id')
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
+            ->unique()
+            ->values()
+            ->all();
+
+        $systemProductsById = $allProductIds === []
+            ? collect()
+            : DB::connection('masterlist')
+                ->table('products')
+                ->whereIn('id', $allProductIds)
+                ->get(['id', 'product_code', 'part_number', 'description', 'on_hand', 'actual_qty'])
+                ->keyBy('id');
+
+        $searchNeedle = mb_strtolower(trim((string) ($search ?? '')));
 
         $linkedEntries = [];
         $linkedProductIds = [];
@@ -515,37 +541,87 @@ class ShopeeStockSyncService
             if (!$itemId || $pid <= 0) {
                 continue;
             }
-            $linkedEntries[] = ['item_id' => $itemId, 'connection' => $connection];
+
+            $sysProduct = $systemProductsById->get($pid);
+            if ($searchNeedle !== '') {
+                $haystack = mb_strtolower(implode(' ', [
+                    (string) $pid,
+                    (string) ($sysProduct->product_code ?? ''),
+                    (string) ($sysProduct->part_number ?? ''),
+                    (string) ($sysProduct->description ?? ''),
+                    (string) ($connection->product_code ?? ''),
+                    (string) ($connection->sku ?? ''),
+                    (string) ($connection->name ?? ''),
+                    (string) $itemId,
+                ]));
+                if (!str_contains($haystack, $searchNeedle)) {
+                    continue;
+                }
+            }
+
+            $linkedEntries[] = [
+                'item_id' => $itemId,
+                'connection' => $connection,
+                'product' => $sysProduct,
+            ];
             $linkedProductIds[$pid] = $pid;
         }
 
-        $stocks = self::resolveAuthoritativeStocks(array_values($linkedProductIds));
+        $ledgerBalances = ProductStockSyncService::latestBalances(array_values($linkedProductIds));
+        $stocks = self::resolveAuthoritativeStocks(array_values($linkedProductIds), $ledgerBalances);
         $itemIds = array_values(array_unique(array_map(fn ($e) => (string) $e['item_id'], $linkedEntries)));
 
-        [$shopeeStock, $lookupErrorsByItem, $lookupGlobalWarning] = self::fetchShopeeStockMapForItemIds($service, $itemIds);
+        [$shopeeStock, $lookupErrorsByItem, $lookupGlobalWarning] = $itemIds === []
+            ? [[], [], null]
+            : self::fetchShopeeStockMapForItemIds($service, $itemIds);
 
         $checked = 0;
         $updated = 0;
         $inSync = 0;
         $pending = 0;
+        $ledgerMismatchCount = 0;
         $errors = [];
 
         foreach ($linkedEntries as $entry) {
             $itemId = (int) $entry['item_id'];
             /** @var OnlineProduct $connection */
             $connection = $entry['connection'];
+            $sysProduct = $entry['product'];
+            $pid = (int) $connection->product_id;
             $checked++;
 
-            $target = $stocks[(int) $connection->product_id] ?? 0;
+            $target = $stocks[$pid] ?? 0;
             $current = $shopeeStock[(string) $itemId] ?? null;
+            $masterOnHand = $sysProduct ? (int) ($sysProduct->on_hand ?? 0) : null;
+            $ledgerBalance = array_key_exists($pid, $ledgerBalances) ? (int) $ledgerBalances[$pid] : null;
+            if ($masterOnHand !== null && $ledgerBalance !== null && $masterOnHand !== $ledgerBalance) {
+                $ledgerMismatchCount++;
+            }
 
-            if ($current !== null && $current === $target) {
+            $detailBase = [
+                'product_id' => $pid,
+                'product_code' => (string) ($sysProduct->product_code ?? ''),
+                'description' => (string) ($sysProduct->description ?? ''),
+                'on_hand' => $masterOnHand,
+                'ledger_balance' => $ledgerBalance,
+                'target_stock' => $target,
+                'shopee_item_id' => $itemId,
+                'shopee_stock' => $current,
+            ];
+
+            if (!$forcePush && $current !== null && $current === $target) {
                 $inSync++;
+                if ($onItem !== null) {
+                    $onItem($detailBase + ['action' => 'in_sync', 'model_id' => null, 'error' => null]);
+                }
                 continue;
             }
 
             if ($maxUpdates > 0 && $updated >= $maxUpdates) {
                 $pending++;
+                if ($onItem !== null) {
+                    $onItem($detailBase + ['action' => 'pending', 'model_id' => null, 'error' => null]);
+                }
                 continue;
             }
 
@@ -553,9 +629,20 @@ class ShopeeStockSyncService
             unset($lookupErrorsByItem[(string) $itemId]);
             if (($result['success'] ?? false) === true) {
                 $updated++;
+                if ($onItem !== null) {
+                    $onItem($detailBase + [
+                        'action' => 'updated',
+                        'model_id' => $result['model_id'] ?? null,
+                        'location_id' => $result['location_id'] ?? null,
+                        'error' => null,
+                    ]);
+                }
             } else {
                 $errMsg = (string) ($result['message'] ?? $result['error'] ?? 'update failed');
                 $errors[] = str_starts_with($errMsg, 'SHOPEE-' . $itemId) ? $errMsg : ('SHOPEE-' . $itemId . ': ' . $errMsg);
+                if ($onItem !== null) {
+                    $onItem($detailBase + ['action' => 'failed', 'model_id' => $result['model_id'] ?? null, 'error' => $errMsg]);
+                }
                 if (!empty($result['reauthorization_required'])) {
                     break;
                 }
@@ -577,6 +664,7 @@ class ShopeeStockSyncService
             $message .= ', ' . count($errors) . ' failed';
         }
 
+        $isFiltered = ($onlyProductId !== null && $onlyProductId > 0) || $searchNeedle !== '';
         $status = [
             'success' => $errors === [],
             'message' => $message,
@@ -585,6 +673,7 @@ class ShopeeStockSyncService
                 'updated_shopee_items' => $updated,
                 'in_sync_items' => $inSync,
                 'pending_items' => $pending,
+                'on_hand_ledger_mismatches' => $ledgerMismatchCount,
                 'errors' => array_slice($errors, 0, 10),
             ],
             'mode' => 'stock',
@@ -592,7 +681,9 @@ class ShopeeStockSyncService
             'timezone' => 'Asia/Manila',
         ];
 
-        app(ShopeePriceSyncService::class)->storeStatus($status, 'fallback');
+        if (!$isFiltered) {
+            app(ShopeePriceSyncService::class)->storeStatus($status, 'fallback');
+        }
 
         Log::info('[SHOPEE STOCK SYNC] Full reconciliation finished.', $status['summary']);
 
@@ -605,16 +696,19 @@ class ShopeeStockSyncService
      * masterlist.products.on_hand only for products with no ledger entries.
      *
      * @param  array<int,int>  $productIds
+     * @param  array<int,int>|null  $preloadedBalances
      * @return array<int,int>
      */
-    public static function resolveAuthoritativeStocks(array $productIds): array
+    public static function resolveAuthoritativeStocks(array $productIds, ?array $preloadedBalances = null): array
     {
         $ids = self::normalizeProductIds($productIds);
         if ($ids === []) {
             return [];
         }
 
-        $balances = ProductStockSyncService::latestBalances($ids);
+        $balances = $preloadedBalances !== null
+            ? $preloadedBalances
+            : ProductStockSyncService::latestBalances($ids);
         $missingLedgerIds = array_values(array_diff($ids, array_map('intval', array_keys($balances))));
 
         $fallbackOnHand = [];
