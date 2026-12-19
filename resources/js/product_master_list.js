@@ -1828,11 +1828,11 @@ window.handleGenerateReport = async function() {
         if (!data.success) throw new Error(data.message);
         
         const filters = data.filters || {};
-        if (filters.descriptions) initReportCombobox('description', filters.descriptions);
-        if (filters.pricelist_codes) initReportCombobox('pricelist-code', filters.pricelist_codes);
-        if (filters.brands) initReportCombobox('brand', filters.brands);
-        if (filters.applications) initReportCombobox('application', filters.applications);
-        if (filters.years) initReportCombobox('year', filters.years);
+        initReportCombobox('description', filters.descriptions || []);
+        initReportCombobox('pricelist-code', filters.pricelist_codes || []);
+        initReportCombobox('brand', filters.brands || []);
+        initReportCombobox('application', filters.applications || []);
+        initReportCombobox('year', filters.years || []);
     } catch (e) {
         console.error('Failed to load report filters:', e);
         // Show error in dropdowns
@@ -1845,6 +1845,10 @@ window.handleGenerateReport = async function() {
     }
 };
 
+window._selectedReportPricelistCodes = Array.isArray(window._selectedReportPricelistCodes)
+    ? window._selectedReportPricelistCodes
+    : [];
+
 window.selectReportFilterOption = function(key, value) {
     const input = document.getElementById('report-filter-' + key);
     const dropdown = document.getElementById('report-filter-' + key + '-dropdown');
@@ -1852,69 +1856,258 @@ window.selectReportFilterOption = function(key, value) {
     if (dropdown) dropdown.classList.add('hidden');
 };
 
+function updateReportPricelistPlaceholder() {
+    const input = document.getElementById('report-filter-pricelist-code');
+    if (!input) return;
+    const count = (window._selectedReportPricelistCodes || []).length;
+    input.placeholder = count > 0
+        ? `${count} Pricelist Code${count > 1 ? 's' : ''} selected (type to search...)`
+        : 'All Pricelist Codes';
+}
+
+window.renderSelectedReportPricelistTags = function() {
+    const container = document.getElementById('report-filter-pricelist-selected-tags');
+    updateReportPricelistPlaceholder();
+    if (!container) return;
+
+    const selected = window._selectedReportPricelistCodes || [];
+    if (selected.length === 0) {
+        container.innerHTML = '';
+        container.classList.add('hidden');
+        container.classList.remove('flex');
+        return;
+    }
+
+    container.classList.remove('hidden');
+    container.classList.add('flex');
+    container.innerHTML = selected.map((code) => `
+        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-maroon/10 border border-maroon/20 text-[10px] font-bold text-maroon">
+            <span>${escapeHtml(code)}</span>
+            <button type="button" class="report-filter-tag-remove text-maroon/70 hover:text-maroon leading-none ml-0.5 font-black" data-pricelist-remove="${escapeHtml(code)}" aria-label="Remove ${escapeHtml(code)}" onclick="event.stopPropagation(); window.removeReportPricelistOption(this.dataset.pricelistRemove)">&times;</button>
+        </span>
+    `).join('');
+};
+
+function syncReportPricelistDropdownState() {
+    const dropdown = document.getElementById('report-filter-pricelist-code-dropdown');
+    if (!dropdown) return;
+
+    const selectedSet = new Set(window._selectedReportPricelistCodes || []);
+    const checkboxes = Array.from(dropdown.querySelectorAll('.report-filter-pricelist-checkbox'));
+
+    checkboxes.forEach((cb) => {
+        const checked = selectedSet.has(cb.value);
+        cb.checked = checked;
+        cb.closest('.report-filter-option-checkbox')?.classList.toggle('is-selected', checked);
+    });
+
+    const countEl = dropdown.querySelector('[data-report-pricelist-count]');
+    if (countEl) {
+        countEl.textContent = selectedSet.size > 0 ? `${selectedSet.size} selected` : 'Select Pricelist Codes';
+    }
+
+    const toggleVisibleBtn = dropdown.querySelector('[data-report-pricelist-toggle-visible]');
+    if (toggleVisibleBtn) {
+        const allVisibleSelected = checkboxes.length > 0 && checkboxes.every((cb) => selectedSet.has(cb.value));
+        toggleVisibleBtn.textContent = allVisibleSelected ? 'Unselect All' : 'Select All';
+    }
+
+    const clearBtn = dropdown.querySelector('[data-report-pricelist-clear]');
+    if (clearBtn) {
+        clearBtn.classList.toggle('hidden', selectedSet.size === 0);
+    }
+}
+
+window.toggleReportPricelistOption = function(value, isChecked) {
+    const normalized = String(value ?? '').trim();
+    if (!normalized) return;
+
+    const list = Array.isArray(window._selectedReportPricelistCodes)
+        ? [...window._selectedReportPricelistCodes]
+        : [];
+
+    const idx = list.indexOf(normalized);
+    if (isChecked && idx === -1) {
+        list.push(normalized);
+    } else if (!isChecked && idx !== -1) {
+        list.splice(idx, 1);
+    }
+
+    window._selectedReportPricelistCodes = list;
+    window.renderSelectedReportPricelistTags();
+    syncReportPricelistDropdownState();
+};
+
+window.removeReportPricelistOption = function(value) {
+    window.toggleReportPricelistOption(value, false);
+};
+
+window.toggleVisibleReportPricelistOptions = function() {
+    const dropdown = document.getElementById('report-filter-pricelist-code-dropdown');
+    if (!dropdown) return;
+
+    const visibleValues = Array.from(dropdown.querySelectorAll('.report-filter-pricelist-checkbox'))
+        .map((cb) => String(cb.value ?? '').trim())
+        .filter(Boolean);
+    if (visibleValues.length === 0) return;
+
+    const selectedSet = new Set(window._selectedReportPricelistCodes || []);
+    const allVisibleSelected = visibleValues.every((v) => selectedSet.has(v));
+
+    if (allVisibleSelected) {
+        visibleValues.forEach((v) => selectedSet.delete(v));
+    } else {
+        visibleValues.forEach((v) => selectedSet.add(v));
+    }
+
+    window._selectedReportPricelistCodes = Array.from(selectedSet);
+    window.renderSelectedReportPricelistTags();
+    syncReportPricelistDropdownState();
+};
+
+window.clearReportPricelistOptions = function() {
+    window._selectedReportPricelistCodes = [];
+    window.renderSelectedReportPricelistTags();
+    syncReportPricelistDropdownState();
+};
+
+window.toggleReportPricelistDropdown = function(event) {
+    if (event) event.stopPropagation();
+    const input = document.getElementById('report-filter-pricelist-code');
+    const dropdown = document.getElementById('report-filter-pricelist-code-dropdown');
+    if (!input || !dropdown) return;
+
+    if (dropdown.classList.contains('hidden')) {
+        if (typeof input._renderReportDropdown === 'function') {
+            input._renderReportDropdown(input.value);
+        }
+        input.focus();
+    } else {
+        dropdown.classList.add('hidden');
+    }
+};
+
 function initReportCombobox(key, options) {
     const input = document.getElementById('report-filter-' + key);
     const dropdown = document.getElementById('report-filter-' + key + '-dropdown');
     if (!input || !dropdown) return;
-    
-    // Reset placeholder
-    if (key === 'pricelist-code') {
-        input.placeholder = 'All Pricelist Codes';
-    } else if (key === 'year') {
-        input.placeholder = 'All Years';
+
+    const normalizedOptions = Array.isArray(options)
+        ? options.map((o) => String(o ?? '').trim()).filter((o) => o !== '')
+        : [];
+    const isMultiPricelist = key === 'pricelist-code';
+
+    if (isMultiPricelist) {
+        const optionSet = new Set(normalizedOptions);
+        window._selectedReportPricelistCodes = (window._selectedReportPricelistCodes || [])
+            .filter((code) => optionSet.has(code));
+        dropdown.classList.add('report-filter-dropdown--multi');
+        window.renderSelectedReportPricelistTags();
     } else {
-        input.placeholder = 'All ' + key.charAt(0).toUpperCase() + key.slice(1) + 's';
+        dropdown.classList.remove('report-filter-dropdown--multi');
+        if (key === 'year') {
+            input.placeholder = 'All Years';
+        } else {
+            input.placeholder = 'All ' + key.charAt(0).toUpperCase() + key.slice(1) + 's';
+        }
     }
-    
-    // Store options on the input element
-    input._reportOptions = options;
-    
-    const renderDropdown = (filterText) => {
-        const filtered = filterText
-            ? options.filter(o => String(o).toLowerCase().includes(filterText.toLowerCase()))
-            : options;
-        
+
+    input._reportOptions = normalizedOptions;
+    input._renderReportDropdown = (filterText) => {
+        const opts = input._reportOptions || [];
+        const needle = String(filterText ?? '').trim().toLowerCase();
+        const filtered = needle
+            ? opts.filter((o) => String(o).toLowerCase().includes(needle))
+            : opts;
+
+        if (isMultiPricelist) {
+            const selectedSet = new Set(window._selectedReportPricelistCodes || []);
+            const allVisibleSelected = filtered.length > 0 && filtered.every((o) => selectedSet.has(String(o)));
+            const headerHtml = opts.length > 0 ? `
+                <div class="report-filter-dropdown-actions" onclick="event.stopPropagation()">
+                    <span data-report-pricelist-count>${selectedSet.size > 0 ? `${selectedSet.size} selected` : 'Select Pricelist Codes'}</span>
+                    <div class="flex items-center gap-2">
+                        ${filtered.length > 0 ? `<button type="button" data-report-pricelist-toggle-visible class="text-maroon hover:underline font-black" onclick="event.preventDefault(); event.stopPropagation(); window.toggleVisibleReportPricelistOptions()">${allVisibleSelected ? 'Unselect All' : 'Select All'}</button>` : ''}
+                        <button type="button" data-report-pricelist-clear class="text-slate-500 hover:text-red-600 hover:underline font-bold ${selectedSet.size === 0 ? 'hidden' : ''}" onclick="event.preventDefault(); event.stopPropagation(); window.clearReportPricelistOptions()">Clear</button>
+                    </div>
+                </div>
+            ` : '';
+
+            if (filtered.length === 0) {
+                dropdown.innerHTML = headerHtml + '<div class="report-filter-option disabled">No matching options</div>';
+            } else {
+                dropdown.innerHTML = headerHtml + filtered.map((o) => {
+                    const val = String(o);
+                    const checked = selectedSet.has(val);
+                    return `
+                        <label class="report-filter-option report-filter-option-checkbox ${checked ? 'is-selected' : ''}" onclick="event.stopPropagation()">
+                            <input type="checkbox" class="report-filter-pricelist-checkbox w-3.5 h-3.5 accent-maroon rounded cursor-pointer shrink-0" value="${escapeHtml(val)}" ${checked ? 'checked' : ''} onchange="window.toggleReportPricelistOption(this.value, this.checked)">
+                            <span class="truncate">${escapeHtml(val)}</span>
+                        </label>
+                    `;
+                }).join('');
+            }
+            dropdown.classList.remove('hidden');
+            return;
+        }
+
         if (filtered.length === 0) {
             dropdown.innerHTML = '<div class="report-filter-option disabled">No matching options</div>';
         } else {
-            dropdown.innerHTML = filtered.map(o =>
-                `<div class="report-filter-option" onclick="window.selectReportFilterOption('${key}', '${escapeHtml(String(o))}')">${escapeHtml(String(o))}</div>`
+            dropdown.innerHTML = filtered.map((o) =>
+                `<div class="report-filter-option" data-report-option-key="${escapeHtml(key)}" data-report-option-value="${escapeHtml(String(o))}" onclick="window.selectReportFilterOption(this.dataset.reportOptionKey, this.dataset.reportOptionValue)">${escapeHtml(String(o))}</div>`
             ).join('');
         }
         dropdown.classList.remove('hidden');
     };
-    
-    // Event handlers
-    input.addEventListener('focus', () => {
-        renderDropdown(input.value);
-    });
-    
-    input.addEventListener('input', () => {
-        renderDropdown(input.value);
-    });
-    
-    input.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-            dropdown.classList.add('hidden');
-        }
-    });
-    
-    // Close on outside click
-    const closeHandler = (e) => {
-        if (!input.parentElement.contains(e.target)) {
-            dropdown.classList.add('hidden');
-        }
-    };
-    document.addEventListener('click', closeHandler);
+
+    if (input.dataset.comboboxListenersBound !== '1') {
+        input.dataset.comboboxListenersBound = '1';
+
+        input.addEventListener('focus', () => {
+            if (typeof input._renderReportDropdown === 'function') {
+                input._renderReportDropdown(input.value);
+            }
+        });
+
+        input.addEventListener('click', () => {
+            if (typeof input._renderReportDropdown === 'function') {
+                input._renderReportDropdown(input.value);
+            }
+        });
+
+        input.addEventListener('input', () => {
+            if (typeof input._renderReportDropdown === 'function') {
+                input._renderReportDropdown(input.value);
+            }
+        });
+
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                dropdown.classList.add('hidden');
+            }
+        });
+
+        const combobox = input.closest('.report-filter-combobox') || input.parentElement;
+        document.addEventListener('click', (e) => {
+            if (!e.target || !document.body.contains(e.target)) return;
+            if (combobox && !combobox.contains(e.target)) {
+                dropdown.classList.add('hidden');
+            }
+        });
+    }
 }
 
 window.clearReportFilters = function() {
+    window._selectedReportPricelistCodes = [];
+    window.renderSelectedReportPricelistTags();
     ['description', 'pricelist-code', 'brand', 'application', 'year'].forEach(key => {
         const input = document.getElementById('report-filter-' + key);
         if (input) input.value = '';
         const dropdown = document.getElementById('report-filter-' + key + '-dropdown');
         if (dropdown) dropdown.classList.add('hidden');
     });
+    updateReportPricelistPlaceholder();
 };
 
 window.applyReportFilters = function() {
@@ -1923,12 +2116,19 @@ window.applyReportFilters = function() {
     
     const desc = document.getElementById('report-filter-description')?.value?.trim();
     const pricelistCode = document.getElementById('report-filter-pricelist-code')?.value?.trim();
+    const selectedPricelistCodes = Array.isArray(window._selectedReportPricelistCodes)
+        ? window._selectedReportPricelistCodes.map(c => String(c ?? '').trim()).filter(Boolean)
+        : [];
     const brand = document.getElementById('report-filter-brand')?.value?.trim();
     const app = document.getElementById('report-filter-application')?.value?.trim();
     const year = document.getElementById('report-filter-year')?.value?.trim();
     
     if (desc) params.set('description', desc);
-    if (pricelistCode) params.set('pricelist_code', pricelistCode);
+    if (selectedPricelistCodes.length > 0) {
+        selectedPricelistCodes.forEach((code) => params.append('pricelist_codes[]', code));
+    } else if (pricelistCode) {
+        params.set('pricelist_code', pricelistCode);
+    }
     if (brand) params.set('brand', brand);
     if (app) params.set('application', app);
     if (year) params.set('year', year);

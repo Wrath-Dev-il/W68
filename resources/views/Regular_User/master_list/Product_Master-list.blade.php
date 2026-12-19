@@ -1522,10 +1522,16 @@
                     </div>
                     <div>
                         <label class="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">Pricelist Code</label>
-                        <div class="report-filter-combobox">
-                            <input type="text" id="report-filter-pricelist-code" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-maroon-900/10 focus:border-maroon-900 transition-all" placeholder="All Pricelist Codes" autocomplete="off">
+                        <div class="report-filter-combobox" id="report-filter-pricelist-code-combobox">
+                            <div class="relative">
+                                <input type="text" id="report-filter-pricelist-code" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 pr-9 text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-maroon-900/10 focus:border-maroon-900 transition-all" placeholder="All Pricelist Codes" autocomplete="off">
+                                <button type="button" id="report-filter-pricelist-code-toggle" onclick="window.toggleReportPricelistDropdown(event)" aria-label="Toggle Pricelist Code options" class="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-maroon transition-colors">
+                                    <i data-lucide="chevron-down" class="w-4 h-4"></i>
+                                </button>
+                            </div>
                             <div id="report-filter-pricelist-code-dropdown" class="report-filter-dropdown hidden"></div>
                         </div>
+                        <div id="report-filter-pricelist-selected-tags" class="hidden flex-wrap gap-1.5 mt-2"></div>
                     </div>
                     <div>
                         <label class="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">Brand</label>

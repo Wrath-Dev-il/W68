@@ -3919,7 +3919,7 @@ Route::prefix('regular')->name('regular.')->group(function () {
         $filename = 'product-price-list-' . now('Asia/Manila')->format('Y-m-d') . '.xlsx';
 
         return \Maatwebsite\Excel\Facades\Excel::download(
-            new \App\Exports\ProductPriceListExport($request->only(['description', 'brand', 'application', 'year', 'pricelist_code'])),
+            new \App\Exports\ProductPriceListExport($request->only(['description', 'brand', 'application', 'year', 'pricelist_code', 'pricelist_codes'])),
             $filename
         );
     })->name('prod-master.price-list.export-excel');
@@ -8116,21 +8116,7 @@ Route::get('/admin/masterlist/product/catalog', function (Request $request) {
         if ($desc = $request->input('description')) {
             $q->where('description', 'like', '%' . $escapeLike($desc) . '%');
         }
-        if ($pricelistCode = $request->input('pricelist_code')) {
-            $safeCode = $escapeLike($pricelistCode);
-            $idsWithPriceCode = \Illuminate\Support\Facades\DB::connection($masterlistConn)
-                ->table('product_price_codes')
-                ->where('price_code', 'like', '%' . $safeCode . '%')
-                ->pluck('product_id')
-                ->all();
-            $q->where(function ($sub) use ($safeCode, $idsWithPriceCode) {
-                $sub->where('pricelist_code', 'like', '%' . $safeCode . '%')
-                    ->orWhere('pricelist_code2', 'like', '%' . $safeCode . '%');
-                if (!empty($idsWithPriceCode)) {
-                    $sub->orWhereIn('id', $idsWithPriceCode);
-                }
-            });
-        }
+        \App\Support\ProductPricelistCodeFields::applyReportFilter($q, $request, $masterlistConn);
         if ($brand = $request->input('brand')) {
             $safe = $escapeLike($brand);
             $noSpace = str_replace(' ', '', $safe);
@@ -8191,16 +8177,7 @@ Route::get('/admin/masterlist/product/price-list', function (Request $request) {
     if ($desc = $request->input('description')) {
         $query->where('description', 'like', '%' . $escapeLike($desc) . '%');
     }
-    if ($pricelistCode = $request->input('pricelist_code')) {
-        $safeCode = $escapeLike($pricelistCode);
-        $query->where(function ($q) use ($safeCode) {
-            $q->where('pricelist_code', 'like', '%' . $safeCode . '%')
-              ->orWhere('pricelist_code2', 'like', '%' . $safeCode . '%')
-              ->orWhereHas('priceCodes', function ($sub) use ($safeCode) {
-                  $sub->where('price_code', 'like', '%' . $safeCode . '%');
-              });
-        });
-    }
+    \App\Support\ProductPricelistCodeFields::applyReportFilter($query, $request);
     if ($brand = $request->input('brand')) {
         $safe = $escapeLike($brand);
         // Strip spaces from both sides so 'AUTO STAR' also matches 'Autostar' (and vice versa)
@@ -8261,7 +8238,7 @@ Route::get('/admin/masterlist/product/price-list/export-excel', function (Reques
     $filename = 'product-price-list-' . now('Asia/Manila')->format('Y-m-d') . '.xlsx';
 
     return \Maatwebsite\Excel\Facades\Excel::download(
-        new \App\Exports\ProductPriceListExport($request->only(['description', 'brand', 'application', 'year', 'pricelist_code'])),
+        new \App\Exports\ProductPriceListExport($request->only(['description', 'brand', 'application', 'year', 'pricelist_code', 'pricelist_codes'])),
         $filename
     );
 })->name('admin.product-price-list.export-excel');
