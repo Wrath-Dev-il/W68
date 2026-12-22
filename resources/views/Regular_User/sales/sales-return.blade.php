@@ -400,6 +400,7 @@
                             <th class="p-4 text-center">Return Qty</th>
                             <th class="p-4">Item Remarks</th>
                             <th class="p-4 text-right">Subtotal</th>
+                            <th class="p-4 text-right">Return Amount</th>
                         </tr>
                     </thead>
                     <tbody id="v-return-items-tbody" class="text-xs divide-y divide-slate-50">
@@ -470,8 +471,10 @@
                                 <th class="p-4">Description</th>
                                 <th class="p-4 text-center">Return QTY</th>
                                 <th class="p-4 text-center">Good Items</th>
+                                <th class="p-4 text-center">Disc %</th>
                                 <th class="p-4">Remarks</th>
-                                <th class="p-4 text-right">Amount</th>
+                                <th class="p-4 text-right">Subtotal</th>
+                                <th class="p-4 text-right">Return Amount</th>
                             </tr>
                         </thead>
                         <tbody id="edit-return-items-tbody" class="text-xs divide-y divide-slate-50">
@@ -480,15 +483,31 @@
                 </div>
             </div>
 
-            <div>
-                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-2">General Remarks</p>
-                <textarea id="edit-general-remarks" placeholder="Enter general reason for return..." class="w-full px-4 py-3 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-maroon/10 h-20 resize-none"></textarea>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+                <div class="md:col-span-2">
+                    <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-2">General Remarks</p>
+                    <textarea id="edit-general-remarks" placeholder="Enter general reason for return..." class="w-full px-4 py-3 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-maroon/10 h-20 resize-none"></textarea>
+                </div>
+                <div class="p-4 bg-slate-50 rounded-2xl border border-slate-100 space-y-2">
+                    <div class="flex justify-between items-center text-[10px]">
+                        <span class="font-bold text-slate-400 uppercase tracking-wider">Subtotal</span>
+                        <span id="edit-total-subtotal" class="font-bold text-slate-700">₱ 0.00</span>
+                    </div>
+                    <div id="edit-addl-disc-row" class="hidden flex justify-between items-center text-[10px]">
+                        <span class="font-bold text-slate-400 uppercase tracking-wider">Addl Disc (<span id="edit-addl-disc-pct">0.00</span>%)</span>
+                        <span id="edit-addl-disc-amt" class="font-bold text-slate-600">- ₱ 0.00</span>
+                    </div>
+                    <div class="flex justify-between items-center pt-2 border-t border-slate-200">
+                        <span class="text-[10px] font-bold text-maroon uppercase tracking-wider">Total Return Amount</span>
+                        <span id="edit-total-amount" class="text-sm font-black text-maroon">₱ 0.00</span>
+                    </div>
+                </div>
             </div>
         </div>
 
         <div class="p-5 bg-slate-50 border-t border-slate-100 flex justify-end space-x-3">
             <button onclick="toggleModal('edit-return-modal', false)" class="px-6 py-2.5 bg-white border border-slate-200 text-slate-600 text-xs font-bold rounded-xl hover:bg-slate-50 transition-all uppercase tracking-widest">Cancel</button>
-            <button onclick="confirmEditReturn()" class="px-8 py-2.5 bg-maroon text-white text-xs font-bold rounded-xl hover:bg-maroon-800 transition-all uppercase tracking-widest shadow-lg flex items-center space-x-2">
+            <button id="btn-save-edit-return" onclick="confirmEditReturn()" class="px-8 py-2.5 bg-maroon text-white text-xs font-bold rounded-xl hover:bg-maroon-800 transition-all uppercase tracking-widest shadow-lg flex items-center space-x-2">
                 <i data-lucide="save" class="w-4 h-4 text-gold"></i>
                 <span>Save Changes</span>
             </button>

@@ -220,7 +220,8 @@ function createPrintSlip(template, header, items) {
         const qty = parseInt(item.quantity || item.qty || 0);
         const unitPrice = parseFloat(item.unit_price || 0);
         const discPct = parseFloat(item.discount || 0);
-        const grossReturn = qty * unitPrice;
+        const hasStoredSubtotal = item.subtotal !== null && item.subtotal !== undefined && item.subtotal !== '';
+        const grossReturn = hasStoredSubtotal ? (parseFloat(item.subtotal) || 0) : (qty * unitPrice);
         const subtotal = grossReturn * (1 - discPct / 100);
         return `
         <tr>
@@ -246,7 +247,9 @@ function createPrintSlip(template, header, items) {
         const q = parseInt(item.quantity || item.qty || 0);
         const up = parseFloat(item.unit_price || 0);
         const dp = parseFloat(item.discount || 0);
-        calcSubtotal += q * up * (1 - dp / 100);
+        const hasStoredSubtotal = item.subtotal !== null && item.subtotal !== undefined && item.subtotal !== '';
+        const gross = hasStoredSubtotal ? (parseFloat(item.subtotal) || 0) : (q * up);
+        calcSubtotal += gross * (1 - dp / 100);
     });
 
     const addlDiscPct = parseFloat(header.additional_discount_percent || 0);
@@ -321,7 +324,7 @@ window.viewReturnDetails = async function(id) {
                     <td class="p-4 text-center font-bold">${item.qty || item.quantity}</td>
                     <td class="p-4 text-slate-500 italic">${item.remarks || '---'}</td>
                     <td class="p-4 text-right font-bold text-slate-700">₱ ${parseFloat(item.subtotal || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                    <td class="p-4 text-right font-bold text-maroon">₱ ${parseFloat(item.return_amount > 0 ? item.return_amount : (item.subtotal || 0)).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                    <td class="p-4 text-right font-bold text-maroon">₱ ${parseFloat((item.return_amount !== null && item.return_amount !== undefined) ? item.return_amount : (item.subtotal || 0)).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
                 </tr>
             `).join('');
         } else {
@@ -698,12 +701,17 @@ function renderInvoiceItems(invNo, items) {
                     <input type="number" value="" placeholder="0" min="0" max="0" oninput="updateGoodItemsQty(this)" class="w-20 px-2 py-1 border border-slate-200 rounded-lg text-center font-bold text-emerald-700 focus:ring-2 focus:ring-emerald-500/20 outline-none good-items-input">
                 </td>
                 <td class="p-4">
-                    <input type="number" value="${disc || ''}" placeholder="0" min="0" max="100" step="0.01" oninput="updateReturnQty(this.closest('tr').querySelector('.return-qty-input'), ${remaining}, ${unitPrice})" class="w-16 px-2 py-1 border border-slate-200 rounded-lg text-center font-bold focus:ring-2 focus:ring-maroon/20 outline-none item-disc-input">
+                    <input type="number" value="${disc || ''}" placeholder="0" min="0" max="100" step="0.01" oninput="updateReturnItemDiscount(this)" class="w-16 px-2 py-1 border border-slate-200 rounded-lg text-center font-bold focus:ring-2 focus:ring-maroon/20 outline-none item-disc-input">
                 </td>
                 <td class="p-4">
                     <input type="text" placeholder="Add remarks..." class="w-full px-3 py-1.5 bg-slate-50 border border-slate-100 rounded-lg text-[10px] outline-none focus:ring-2 focus:ring-maroon/10 return-item-remarks">
                 </td>
-                <td class="p-4 text-right font-bold text-slate-700 item-gross-subtotal">₱ 0.00</td>
+                <td class="p-4 text-right">
+                    <div class="inline-flex items-center justify-end gap-1">
+                        <span class="text-[11px] font-bold text-slate-400">₱</span>
+                        <input type="number" value="" placeholder="0.00" min="0" step="0.01" data-manual-edited="0" oninput="updateReturnSubtotal(this)" onblur="formatReturnSubtotalInputOnBlur(this)" class="w-24 px-2 py-1 border border-slate-200 rounded-lg text-right font-bold text-slate-700 focus:ring-2 focus:ring-maroon/20 outline-none item-subtotal-input">
+                    </div>
+                </td>
                 <td class="p-4 text-right font-bold text-maroon return-amount-cell" data-unit-price="${unitPrice}">₱ 0.00</td>
             </tr>
         `;
@@ -730,19 +738,47 @@ window.getInvoiceAddlDiscRate = function(row) {
     return parseFloat(input?.value) || 0;
 };
 
+window.computeReturnLineAmounts = function(subtotal, discRate, addlDiscRate) {
+    const gross = Math.max(0, parseFloat(subtotal) || 0);
+    const disc = Math.max(0, Math.min(100, parseFloat(discRate) || 0));
+    const addl = Math.max(0, Math.min(100, parseFloat(addlDiscRate) || 0));
+    const afterItemDisc = gross * (1 - disc / 100);
+    const afterAddlDisc = afterItemDisc * (1 - addl / 100);
+    return { gross, disc, addl, afterItemDisc, afterAddlDisc };
+};
+
+window.readEditableSubtotalValue = function(subtotalInput, qty, unitPrice) {
+    if (!subtotalInput) {
+        return Math.max(0, (parseInt(qty) || 0) * (parseFloat(unitPrice) || 0));
+    }
+    const raw = String(subtotalInput.value ?? '').trim();
+    if (raw !== '') {
+        return Math.max(0, parseFloat(raw) || 0);
+    }
+    if (subtotalInput.dataset.manualEdited === '1') {
+        return 0;
+    }
+    return Math.max(0, (parseInt(qty) || 0) * (parseFloat(unitPrice) || 0));
+};
+
+window.formatReturnSubtotalInputOnBlur = function(input) {
+    if (!input) return;
+    const raw = String(input.value ?? '').trim();
+    if (raw === '') return;
+    const num = Math.max(0, parseFloat(raw) || 0);
+    input.value = num.toFixed(2);
+};
+
 window.calcItemAmounts = function(row) {
     const qtyInput = row.querySelector('.return-qty-input');
     const qty = parseInt(qtyInput?.value) || 0;
     const unitPrice = parseFloat(row.querySelector('.return-amount-cell')?.dataset?.unitPrice || 0);
     const discRate = parseFloat(row.querySelector('.item-disc-input')?.value) || 0;
     const addlDiscRate = window.getInvoiceAddlDiscRate(row);
+    const subtotalInput = row.querySelector('.item-subtotal-input');
 
-    const grossReturn = qty * unitPrice;
-    const afterItemDisc = grossReturn * (1 - discRate / 100);
-    const afterAddlDisc = afterItemDisc * (1 - addlDiscRate / 100);
-
-    const grossCell = row.querySelector('.item-gross-subtotal');
-    if (grossCell) grossCell.innerText = '₱ ' + grossReturn.toLocaleString(undefined, {minimumFractionDigits: 2});
+    const grossReturn = window.readEditableSubtotalValue(subtotalInput, qty, unitPrice);
+    const { afterAddlDisc } = window.computeReturnLineAmounts(grossReturn, discRate, addlDiscRate);
 
     const returnCell = row.querySelector('.return-amount-cell');
     if (returnCell) returnCell.innerText = '₱ ' + afterAddlDisc.toLocaleString(undefined, {minimumFractionDigits: 2});
@@ -752,10 +788,17 @@ window.updateReturnQty = function(input, max, unitPrice) {
     let val = parseInt(input.value) || 0;
     if (val > max) { val = max; input.value = max; }
     if (val < 0) { val = 0; input.value = 0; }
-    
+
     const row = input.closest('tr');
+    const subtotalInput = row?.querySelector('.item-subtotal-input');
+    if (subtotalInput) {
+        subtotalInput.dataset.manualEdited = '0';
+        const autoSubtotal = val * (parseFloat(unitPrice) || 0);
+        subtotalInput.value = val > 0 ? autoSubtotal.toFixed(2) : '';
+    }
+
     window.calcItemAmounts(row);
-    
+
     // Update Good Items max value
     const goodInput = row.querySelector('.good-items-input');
     if (goodInput) {
@@ -763,6 +806,30 @@ window.updateReturnQty = function(input, max, unitPrice) {
         const goodQty = parseInt(goodInput.value) || 0;
         if (goodQty > val) goodInput.value = val || '';
     }
+};
+
+window.updateReturnItemDiscount = function(input) {
+    const raw = String(input.value ?? '').trim();
+    if (raw !== '') {
+        let val = parseFloat(raw) || 0;
+        if (val > 100) input.value = 100;
+        else if (val < 0) input.value = 0;
+    }
+    const row = input.closest('tr');
+    if (row) window.calcItemAmounts(row);
+};
+
+window.updateReturnSubtotal = function(input) {
+    const raw = String(input.value ?? '').trim();
+    if (raw !== '') {
+        const parsed = parseFloat(raw);
+        if (!Number.isNaN(parsed) && parsed < 0) {
+            input.value = '0';
+        }
+    }
+    input.dataset.manualEdited = '1';
+    const row = input.closest('tr');
+    if (row) window.calcItemAmounts(row);
 };
 
 window.recalcInvoiceAddlDisc = function(invId, rate) {
@@ -919,9 +986,9 @@ window.finalizeReturn = async function() {
             const goodItems = parseInt(row.querySelector('.good-items-input')?.value) || 0;
             const itemRemarks = row.querySelector('.return-item-remarks')?.value || '';
             const discRate = parseFloat(row.querySelector('.item-disc-input')?.value) || 0;
-            const grossReturn = qty * unitPrice;
-            const afterItemDisc = grossReturn * (1 - discRate / 100);
-            const afterAddlDisc = afterItemDisc * (1 - additionalDiscount / 100);
+            const subtotalInput = row.querySelector('.item-subtotal-input');
+            const grossReturn = window.readEditableSubtotalValue(subtotalInput, qty, unitPrice);
+            const { afterAddlDisc } = window.computeReturnLineAmounts(grossReturn, discRate, additionalDiscount);
             
             return {
                 product_id: row.getAttribute('data-product-id'),
@@ -1006,12 +1073,14 @@ window.finalizeReturn = async function() {
 
 // ===== EDIT RETURN FUNCTIONS =====
 window._editReturnId = null;
+window._editReturnAddlDiscPct = 0;
 
 window.editReturn = async function(id) {
     window._editReturnId = id;
+    window._editReturnAddlDiscPct = 0;
     toggleModal('edit-return-modal', true);
     const tbody = document.getElementById('edit-return-items-tbody');
-    tbody.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-slate-300 italic">Loading items...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-slate-300 italic">Loading items...</td></tr>';
 
     try {
         const url = window.salesReturnRoutes.editData.replace(':id', id);
@@ -1020,27 +1089,29 @@ window.editReturn = async function(id) {
 
         if (r.success) {
             const header = r.header;
+            window._editReturnAddlDiscPct = Math.max(0, Math.min(100, parseFloat(header.additional_discount_percent || 0) || 0));
             document.getElementById('edit-return-no').textContent = header.return_number || '---';
             document.getElementById('edit-invoice-no').textContent = header.invoice_no || '---';
             document.getElementById('edit-customer-name').textContent = header.customer_name || '---';
             document.getElementById('edit-general-remarks').value = header.remarks || '';
 
-            renderEditItems(r.invoice_items || [], r.existing_items || []);
+            renderEditItems(r.invoice_items || [], r.existing_items || [], window._editReturnAddlDiscPct);
         } else {
-            tbody.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-red-400 italic">Failed to load return data.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-red-400 italic">Failed to load return data.</td></tr>';
         }
     } catch (e) {
         console.error('Error loading edit data:', e);
-        tbody.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-red-400 italic">Error loading data.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-red-400 italic">Error loading data.</td></tr>';
     }
 };
 
-function renderEditItems(invoiceItems, existingItems) {
+function renderEditItems(invoiceItems, existingItems, addlDiscPct = 0) {
     const tbody = document.getElementById('edit-return-items-tbody');
     if (!tbody) return;
 
     if (!invoiceItems || invoiceItems.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" class="p-8 text-center text-[10px] text-slate-400 italic">No items found for this invoice.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-[10px] text-slate-400 italic">No items found for this invoice.</td></tr>';
+        window.recalcEditTotals();
         return;
     }
 
@@ -1060,8 +1131,14 @@ function renderEditItems(invoiceItems, existingItems) {
         const existingRemarks = existing ? (existing.remarks || '') : '';
         const originalDisc = parseFloat(item.discount) || 0;
         const existingDisc = existing ? parseFloat(existing.discount ?? originalDisc) || 0 : originalDisc;
-        const initialAmount = existing
-            ? parseFloat(existing.return_amount ?? (existingQty * unitPrice * (1 - existingDisc / 100))) || 0
+        const hasStoredSubtotal = existing && existing.subtotal !== null && existing.subtotal !== undefined && existing.subtotal !== '';
+        const initialSubtotal = isExisting
+            ? (hasStoredSubtotal ? Math.max(0, parseFloat(existing.subtotal) || 0) : (existingQty * unitPrice))
+            : 0;
+        const initialAmount = isExisting
+            ? (existing.return_amount !== null && existing.return_amount !== undefined
+                ? Math.max(0, parseFloat(existing.return_amount) || 0)
+                : window.computeReturnLineAmounts(initialSubtotal, existingDisc, addlDiscPct).afterAddlDisc)
             : 0;
 
         const blinkClass = isExisting ? ' blink-red' : '';
@@ -1070,7 +1147,7 @@ function renderEditItems(invoiceItems, existingItems) {
         return `
             <tr class="hover:bg-slate-50 transition-colors${blinkRowBg}" data-product-id="${item.product_id}" data-product-code="${item.product_code || ''}">
                 <td class="p-4 text-center${blinkClass}">
-                    <input type="checkbox" class="edit-return-item-check accent-maroon cursor-pointer w-4 h-4" ${isExisting ? 'checked' : ''} title="Check this item to include it in the Sales Return">
+                    <input type="checkbox" class="edit-return-item-check accent-maroon cursor-pointer w-4 h-4" ${isExisting ? 'checked' : ''} onchange="recalcEditTotals()" title="Check this item to include it in the Sales Return">
                 </td>
                 <td class="p-4 font-mono font-bold text-maroon${blinkClass}">${item.product_code || '---'}</td>
                 <td class="p-4 text-slate-600${blinkClass}">${(item.description || '').replace(/\s*Converted from Partial\s*/gi, '')}</td>
@@ -1082,18 +1159,87 @@ function renderEditItems(invoiceItems, existingItems) {
                     <input type="number" value="${existingGoodQty || ''}" placeholder="0" min="0" max="${existingQty || 0}" oninput="updateEditGoodItemsQty(this)" class="w-20 px-2 py-1 border border-slate-200 rounded-lg text-center font-bold text-emerald-700 focus:ring-2 focus:ring-emerald-500/20 outline-none edit-good-items-input">
                 </td>
                 <td class="p-4 text-center${blinkClass}">
-                    <input type="number" value="${existingDisc || ''}" placeholder="0" min="0" max="100" step="0.01" oninput="updateEditReturnQty(this.closest('tr').querySelector('.edit-return-qty-input'), ${maxQty}, ${unitPrice})" class="w-16 px-2 py-1 border border-slate-200 rounded-lg text-center font-bold focus:ring-2 focus:ring-maroon/20 outline-none edit-item-disc-input">
+                    <input type="number" value="${existingDisc || ''}" placeholder="0" min="0" max="100" step="0.01" oninput="updateEditItemDiscount(this)" class="w-16 px-2 py-1 border border-slate-200 rounded-lg text-center font-bold focus:ring-2 focus:ring-maroon/20 outline-none edit-item-disc-input">
                 </td>
                 <td class="p-4${blinkClass}">
                     <input type="text" value="${existingRemarks}" placeholder="Add remarks..." class="w-full px-3 py-1.5 bg-slate-50 border border-slate-100 rounded-lg text-[10px] outline-none focus:ring-2 focus:ring-maroon/10 edit-return-item-remarks">
+                </td>
+                <td class="p-4 text-right${blinkClass}">
+                    <div class="inline-flex items-center justify-end gap-1">
+                        <span class="text-[11px] font-bold text-slate-400">₱</span>
+                        <input type="number" value="${isExisting ? initialSubtotal.toFixed(2) : ''}" placeholder="0.00" min="0" step="0.01" data-manual-edited="${isExisting ? '1' : '0'}" oninput="updateEditReturnSubtotal(this)" onblur="formatReturnSubtotalInputOnBlur(this)" class="w-24 px-2 py-1 border border-slate-200 rounded-lg text-right font-bold text-slate-700 focus:ring-2 focus:ring-maroon/20 outline-none edit-item-subtotal-input">
+                    </div>
                 </td>
                 <td class="p-4 text-right font-bold text-maroon edit-return-amount-cell" data-unit-price="${unitPrice}">₱ ${initialAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
             </tr>
         `;
     }).join('');
 
+    window.recalcEditTotals();
     if (typeof lucide !== 'undefined') lucide.createIcons();
 }
+
+window.calcEditItemAmounts = function(row) {
+    const qty = parseInt(row.querySelector('.edit-return-qty-input')?.value) || 0;
+    const amountCell = row.querySelector('.edit-return-amount-cell');
+    const unitPrice = parseFloat(amountCell?.dataset?.unitPrice || 0);
+    const discRate = parseFloat(row.querySelector('.edit-item-disc-input')?.value) || 0;
+    const subtotalInput = row.querySelector('.edit-item-subtotal-input');
+    const grossSubtotal = window.readEditableSubtotalValue(subtotalInput, qty, unitPrice);
+    const { afterAddlDisc } = window.computeReturnLineAmounts(
+        grossSubtotal,
+        discRate,
+        window._editReturnAddlDiscPct || 0
+    );
+
+    if (amountCell) {
+        amountCell.innerText = `₱ ${afterAddlDisc.toLocaleString(undefined, {minimumFractionDigits: 2})}`;
+    }
+
+    window.recalcEditTotals();
+};
+
+window.recalcEditTotals = function() {
+    const tbody = document.getElementById('edit-return-items-tbody');
+    if (!tbody) return;
+
+    const addlDiscPct = window._editReturnAddlDiscPct || 0;
+    let totalSubtotal = 0;
+    let totalAmount = 0;
+
+    tbody.querySelectorAll('tr[data-product-id]').forEach(row => {
+        if (!row.querySelector('.edit-return-item-check')?.checked) return;
+
+        const qty = parseInt(row.querySelector('.edit-return-qty-input')?.value) || 0;
+        const unitPrice = parseFloat(row.querySelector('.edit-return-amount-cell')?.dataset?.unitPrice || 0);
+        const discRate = parseFloat(row.querySelector('.edit-item-disc-input')?.value) || 0;
+        const subtotalInput = row.querySelector('.edit-item-subtotal-input');
+        const grossSubtotal = window.readEditableSubtotalValue(subtotalInput, qty, unitPrice);
+        const { afterItemDisc, afterAddlDisc } = window.computeReturnLineAmounts(
+            grossSubtotal,
+            discRate,
+            addlDiscPct
+        );
+
+        totalSubtotal += afterItemDisc;
+        totalAmount += afterAddlDisc;
+    });
+
+    const addlDiscAmt = Math.max(0, totalSubtotal - totalAmount);
+    const subtotalEl = document.getElementById('edit-total-subtotal');
+    const addlRowEl = document.getElementById('edit-addl-disc-row');
+    const addlPctEl = document.getElementById('edit-addl-disc-pct');
+    const addlAmtEl = document.getElementById('edit-addl-disc-amt');
+    const totalEl = document.getElementById('edit-total-amount');
+
+    if (subtotalEl) subtotalEl.textContent = '₱ ' + totalSubtotal.toLocaleString('en-US', {minimumFractionDigits: 2});
+    if (addlPctEl) addlPctEl.textContent = addlDiscPct.toFixed(2);
+    if (addlAmtEl) addlAmtEl.textContent = '- ₱ ' + addlDiscAmt.toLocaleString('en-US', {minimumFractionDigits: 2});
+    if (addlRowEl) {
+        addlRowEl.classList.toggle('hidden', addlDiscPct <= 0);
+    }
+    if (totalEl) totalEl.textContent = '₱ ' + totalAmount.toLocaleString('en-US', {minimumFractionDigits: 2});
+};
 
 window.updateEditReturnQty = function(input, max, unitPrice) {
     let val = parseInt(input.value) || 0;
@@ -1101,18 +1247,45 @@ window.updateEditReturnQty = function(input, max, unitPrice) {
     if (val < 0) { val = 0; input.value = 0; }
 
     const row = input.closest('tr');
-    const discRate = parseFloat(row.querySelector('.edit-item-disc-input')?.value) || 0;
-    const amountCell = row.querySelector('.edit-return-amount-cell');
-    if (amountCell) {
-        const amount = (val * unitPrice) * (1 - discRate / 100);
-        amountCell.innerText = `₱ ${amount.toLocaleString(undefined, {minimumFractionDigits: 2})}`;
+    const subtotalInput = row?.querySelector('.edit-item-subtotal-input');
+    if (subtotalInput) {
+        subtotalInput.dataset.manualEdited = '0';
+        const autoSubtotal = val * (parseFloat(unitPrice) || 0);
+        subtotalInput.value = val > 0 ? autoSubtotal.toFixed(2) : '';
     }
+
+    window.calcEditItemAmounts(row);
+
     const goodInput = row.querySelector('.edit-good-items-input');
     if (goodInput) {
         goodInput.max = val;
         const goodQty = parseInt(goodInput.value) || 0;
         if (goodQty > val) goodInput.value = val || '';
     }
+};
+
+window.updateEditItemDiscount = function(input) {
+    const raw = String(input.value ?? '').trim();
+    if (raw !== '') {
+        let val = parseFloat(raw) || 0;
+        if (val > 100) input.value = 100;
+        else if (val < 0) input.value = 0;
+    }
+    const row = input.closest('tr');
+    if (row) window.calcEditItemAmounts(row);
+};
+
+window.updateEditReturnSubtotal = function(input) {
+    const raw = String(input.value ?? '').trim();
+    if (raw !== '') {
+        const parsed = parseFloat(raw);
+        if (!Number.isNaN(parsed) && parsed < 0) {
+            input.value = '0';
+        }
+    }
+    input.dataset.manualEdited = '1';
+    const row = input.closest('tr');
+    if (row) window.calcEditItemAmounts(row);
 };
 
 window.updateEditGoodItemsQty = function(input) {
@@ -1146,13 +1319,18 @@ window.submitEditReturn = async function() {
         const goodInput = row.querySelector('.edit-good-items-input');
         const remarksInput = row.querySelector('.edit-return-item-remarks');
         const amountCell = row.querySelector('.edit-return-amount-cell');
+        const subtotalInput = row.querySelector('.edit-item-subtotal-input');
 
         const qty = parseInt(qtyInput?.value) || 0;
         const goodItems = parseInt(goodInput?.value) || 0;
         const unitPrice = parseFloat(amountCell?.dataset?.unitPrice || 0);
         const discount = parseFloat(row.querySelector('.edit-item-disc-input')?.value) || 0;
-        const grossSubtotal = qty * unitPrice;
-        const amount = grossSubtotal * (1 - discount / 100);
+        const grossSubtotal = window.readEditableSubtotalValue(subtotalInput, qty, unitPrice);
+        const { afterAddlDisc } = window.computeReturnLineAmounts(
+            grossSubtotal,
+            discount,
+            window._editReturnAddlDiscPct || 0
+        );
 
         if (selected) hasSelectedItem = true;
 
@@ -1166,7 +1344,7 @@ window.submitEditReturn = async function() {
             remarks: remarksInput?.value?.trim() || '',
             unit_price: unitPrice,
             discount: discount,
-            amount: amount,
+            amount: afterAddlDisc,
             gross_subtotal: grossSubtotal,
             original_subtotal: grossSubtotal
         });
@@ -1181,7 +1359,7 @@ window.submitEditReturn = async function() {
         return;
     }
 
-    const saveBtn = document.querySelector('#edit-return-modal .bg-maroon:last-child');
+    const saveBtn = document.getElementById('btn-save-edit-return') || document.querySelector('#edit-return-modal .bg-maroon:last-child');
     const originalText = saveBtn ? saveBtn.innerHTML : '';
     if (saveBtn) {
         saveBtn.disabled = true;

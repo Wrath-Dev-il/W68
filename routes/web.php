@@ -26924,50 +26924,54 @@ Route::post('/admin/sales/sales-return/finalize', function (Request $request) {
             $nextNum++;
 
             $generalRemarks = isset($ret['remarks']) ? (string) $ret['remarks'] : '';
-            $addlDiscPercent = (float) ($ret['additional_discount'] ?? 0);
-            $subtotalValue = (float) ($ret['subtotal'] ?? 0);
-            $totalAmountValue = (float) ($ret['total_amount'] ?? 0);
-            $addlDiscAmount = $subtotalValue - $totalAmountValue;
-            $totalItemsValue = (int) $positiveItems->sum(fn ($item) => (int) ($item['qty'] ?? 0));
+            $addlDiscPercent = max(0.0, min(100.0, (float) ($ret['additional_discount'] ?? 0)));
+
+            $preparedItems = $positiveItems->map(function ($item) use ($addlDiscPercent) {
+                $calc = \App\Support\SalesReturnAmountCalculator::calculateLine((array) $item, $addlDiscPercent);
+
+                return array_merge($calc, [
+                    'product_id' => $item['product_id'],
+                    'product_code' => $item['product_code'] ?? '',
+                    'part_number' => $item['part_number'] ?? '',
+                    'description' => $item['description'] ?? '',
+                    'application' => $item['application'] ?? '',
+                    'remarks' => isset($item['remarks']) ? (string) $item['remarks'] : '',
+                ]);
+            });
+
+            $headerTotals = \App\Support\SalesReturnAmountCalculator::summarizeHeader($preparedItems, $addlDiscPercent);
 
             $returnId = DB::connection('sales')->table('sales_returns')->insertGetId([
                 'return_number' => $returnNo,
                 'invoice_no' => $ret['invoice_no'],
                 'customer_id' => $ret['customer_id'],
                 'customer_name' => $ret['customer_name'],
-                'total_items' => $totalItemsValue,
-                'total_amount' => $totalAmountValue,
-                'subtotal' => $subtotalValue,
-                'additional_discount_percent' => $addlDiscPercent,
-                'additional_discount_amount' => max(0, $addlDiscAmount),
+                'total_items' => $headerTotals['total_items'],
+                'total_amount' => $headerTotals['total_amount'],
+                'subtotal' => $headerTotals['subtotal'],
+                'additional_discount_percent' => $headerTotals['additional_discount_percent'],
+                'additional_discount_amount' => $headerTotals['additional_discount_amount'],
                 'status' => 'Completed',
                 'remarks' => $generalRemarks,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
 
-            foreach ($positiveItems as $item) {
-                $itemRemarks = isset($item['remarks']) ? (string) $item['remarks'] : '';
-                $returnQty = (int) ($item['qty'] ?? 0);
-                $goodItemsQty = max(0, (int) ($item['good_items'] ?? 0));
-                $goodItemsQty = min($goodItemsQty, $returnQty);
-                $itemDisc = (float) ($item['discount'] ?? 0);
-                $itemGrossSubtotal = (float) ($item['gross_subtotal'] ?? 0);
-
+            foreach ($preparedItems as $item) {
                 DB::connection('sales')->table('sales_return_items')->insert([
                     'sales_return_id' => $returnId,
                     'product_id' => $item['product_id'],
                     'product_code' => $item['product_code'],
-                    'part_number' => $item['part_number'] ?? '',
+                    'part_number' => $item['part_number'],
                     'description' => $item['description'],
-                    'application' => $item['application'] ?? '',
-                    'quantity' => $returnQty,
-                    'good_qty' => $goodItemsQty,
-                    'discount' => $itemDisc,
+                    'application' => $item['application'],
+                    'quantity' => $item['qty'],
+                    'good_qty' => $item['good_items'],
+                    'discount' => $item['discount'],
                     'unit_price' => $item['unit_price'],
-                    'subtotal' => $itemGrossSubtotal,
-                    'return_amount' => $item['amount'],
-                    'remarks' => $itemRemarks,
+                    'subtotal' => $item['gross_subtotal'],
+                    'return_amount' => $item['return_amount'],
+                    'remarks' => $item['remarks'],
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);
@@ -27146,8 +27150,8 @@ Route::post('/admin/sales/sales-return/update/{id}', function (Request $request,
         DB::connection('sales')->beginTransaction();
         DB::connection('ledger')->beginTransaction();
 
-        $newTotalItems = 0;
-        $newSubtotal = 0;
+        $headerAddlDiscPct = max(0.0, min(100.0, (float) ($header->additional_discount_percent ?? 0)));
+        $calculatedLines = [];
 
         $productIds = collect($items)
             ->pluck('product_id')
@@ -27175,11 +27179,6 @@ Route::post('/admin/sales/sales-return/update/{id}', function (Request $request,
             $isSelected = array_key_exists('selected', $item)
                 ? filter_var($item['selected'], FILTER_VALIDATE_BOOLEAN)
                 : ((int) ($item['qty'] ?? 0) > 0);
-            $qty = max(0, (int) ($item['qty'] ?? 0));
-            $goodItems = max(0, (int) ($item['good_items'] ?? 0));
-            $goodItems = min($goodItems, $qty);
-            $unitPrice = (float) ($item['unit_price'] ?? 0);
-            $itemDisc = (float) ($item['discount'] ?? 0);
             $itemRemarks = (string) ($item['remarks'] ?? '');
             $product = $productsById->get($productId);
             $existingItem = $existingItemsByProduct->get($productId);
@@ -27196,19 +27195,17 @@ Route::post('/admin/sales/sales-return/update/{id}', function (Request $request,
                 continue;
             }
 
-            $grossSubtotal = $qty * $unitPrice;
-            $afterItemDisc = $grossSubtotal * (1 - $itemDisc / 100);
-            $amount = $afterItemDisc;
+            $calc = \App\Support\SalesReturnAmountCalculator::calculateLine((array) $item, $headerAddlDiscPct);
 
             if ($existingItem) {
                 DB::connection('sales')->table('sales_return_items')
                     ->where('id', $existingItem->id)
                     ->update([
-                        'quantity' => $qty,
-                        'good_qty' => $goodItems,
-                        'discount' => $itemDisc,
-                        'subtotal' => $grossSubtotal,
-                        'return_amount' => $amount,
+                        'quantity' => $calc['qty'],
+                        'good_qty' => $calc['good_items'],
+                        'discount' => $calc['discount'],
+                        'subtotal' => $calc['gross_subtotal'],
+                        'return_amount' => $calc['return_amount'],
                         'remarks' => $itemRemarks,
                         'updated_at' => now(),
                     ]);
@@ -27220,33 +27217,30 @@ Route::post('/admin/sales/sales-return/update/{id}', function (Request $request,
                     'part_number' => $item['part_number'] ?? '',
                     'description' => $item['description'] ?? '',
                     'application' => $item['application'] ?? '',
-                    'quantity' => $qty,
-                    'good_qty' => $goodItems,
-                    'discount' => $itemDisc,
-                    'unit_price' => $unitPrice,
-                    'subtotal' => $grossSubtotal,
-                    'return_amount' => $amount,
+                    'quantity' => $calc['qty'],
+                    'good_qty' => $calc['good_items'],
+                    'discount' => $calc['discount'],
+                    'unit_price' => $calc['unit_price'],
+                    'subtotal' => $calc['gross_subtotal'],
+                    'return_amount' => $calc['return_amount'],
                     'remarks' => $itemRemarks,
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);
             }
 
-            $newTotalItems += $qty;
-            $newSubtotal += $afterItemDisc;
+            $calculatedLines[] = $calc;
         }
 
-        $headerAddlDiscPct = (float) ($header->additional_discount_percent ?? 0);
-        $addlDiscAmt = $newSubtotal * $headerAddlDiscPct / 100;
-        $newTotalAfterAddlDisc = $newSubtotal - $addlDiscAmt;
+        $headerTotals = \App\Support\SalesReturnAmountCalculator::summarizeHeader($calculatedLines, $headerAddlDiscPct);
 
         DB::connection('sales')->table('sales_returns')
             ->where('id', $id)
             ->update([
-                'total_items' => $newTotalItems,
-                'total_amount' => $newTotalAfterAddlDisc,
-                'subtotal' => $newSubtotal,
-                'additional_discount_amount' => $addlDiscAmt,
+                'total_items' => $headerTotals['total_items'],
+                'total_amount' => $headerTotals['total_amount'],
+                'subtotal' => $headerTotals['subtotal'],
+                'additional_discount_amount' => $headerTotals['additional_discount_amount'],
                 'remarks' => $generalRemarks,
                 'updated_at' => now(),
             ]);
