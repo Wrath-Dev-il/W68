@@ -644,6 +644,7 @@
                         <select id="ledgerActionSelect" class="developer-form-control">
                             <option value="sales">Sales</option>
                             <option value="purchase">Purchase</option>
+                            <option value="all">All</option>
                         </select>
                     </div>
                     <div class="developer-balance-card">
@@ -657,6 +658,7 @@
                         <thead>
                             <tr>
                                 <th>ID</th>
+                                <th>Type</th>
                                 <th>Date</th>
                                 <th>Entity Name</th>
                                 <th>Transaction No.</th>
@@ -671,7 +673,7 @@
                             </tr>
                         </thead>
                         <tbody id="productLedgerTableBody">
-                            <tr><td colspan="12" class="developer-empty-cell">Select a product to load its ledger entries.</td></tr>
+                            <tr><td colspan="13" class="developer-empty-cell">Select a product to load its ledger entries.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -1024,6 +1026,7 @@
             </div>
             <form id="ledgerEntryForm" class="space-y-4">
                 <input type="hidden" id="ledgerEntryId">
+                <input type="hidden" id="ledgerEntryAction">
                 <div class="developer-form-grid">
                     <div>
                         <label class="developer-form-label">ID</label>
@@ -1053,9 +1056,17 @@
                         <label class="developer-form-label" for="ledgerReferenceNumber">Reference Number</label>
                         <input id="ledgerReferenceNumber" class="developer-form-control" maxlength="255">
                     </div>
-                    <div>
+                    <div id="ledgerQtyField">
                         <label id="ledgerQuantityLabel" class="developer-form-label" for="ledgerQuantity">Qty Out</label>
                         <input id="ledgerQuantity" type="number" min="1" step="1" class="developer-form-control" required>
+                    </div>
+                    <div id="ledgerOtherQtyInField" class="hidden">
+                        <label class="developer-form-label" for="ledgerOtherQtyIn">Qty In</label>
+                        <input id="ledgerOtherQtyIn" type="number" min="0" step="1" class="developer-form-control">
+                    </div>
+                    <div id="ledgerOtherQtyOutField" class="hidden">
+                        <label class="developer-form-label" for="ledgerOtherQtyOut">Qty Out</label>
+                        <input id="ledgerOtherQtyOut" type="number" min="0" step="1" class="developer-form-control">
                     </div>
                     <div>
                         <label class="developer-form-label" for="ledgerBalanceStock">Balance Stock</label>
@@ -1065,9 +1076,17 @@
                         <label class="developer-form-label" for="ledgerOum">OUM</label>
                         <input id="ledgerOum" class="developer-form-control" maxlength="255">
                     </div>
-                    <div>
+                    <div id="ledgerPriceField">
                         <label id="ledgerPriceLabel" class="developer-form-label" for="ledgerPrice">Price</label>
                         <input id="ledgerPrice" type="number" min="0" step="0.01" class="developer-form-control" required>
+                    </div>
+                    <div id="ledgerOtherPriceField" class="hidden">
+                        <label class="developer-form-label" for="ledgerOtherPrice">Price</label>
+                        <input id="ledgerOtherPrice" type="number" min="0" step="0.01" class="developer-form-control">
+                    </div>
+                    <div id="ledgerOtherCostField" class="hidden">
+                        <label class="developer-form-label" for="ledgerOtherCost">Cost</label>
+                        <input id="ledgerOtherCost" type="number" min="0" step="0.01" class="developer-form-control">
                     </div>
                     {{-- W68_DEVELOPER_LEDGER_REMARKS_20261212: manual Remarks for Add Sales / Add Purchase; prefilled on Edit so editing keeps the same remarks unless changed here. --}}
                     <div class="md:col-span-2">

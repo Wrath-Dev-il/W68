@@ -596,7 +596,7 @@ class DeveloperInventoryControlController extends Controller
 
         $validator = Validator::make($request->query(), [
             'product_id' => ['required', 'integer', 'min:1'],
-            'action' => ['required', 'in:sales,purchase'],
+            'action' => ['required', 'in:sales,purchase,all'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'min:5', 'max:100'],
         ]);
@@ -607,13 +607,19 @@ class DeveloperInventoryControlController extends Controller
 
         $productId = (int) $request->query('product_id');
         $action = (string) $request->query('action');
-        $transactionType = $action === 'sales' ? 'OUT' : 'IN';
         $perPage = max(5, min(100, (int) $request->query('per_page', 15)));
 
         $product = Product::on('masterlist')->select(['id', 'product_code', 'part_number', 'unit'])->findOrFail($productId);
-        $page = DB::connection('ledger')->table('product_ledgers')
-            ->where('product_id', $productId)
-            ->where('transaction_type', $transactionType)
+        $query = DB::connection('ledger')->table('product_ledgers')
+            ->where('product_id', $productId);
+
+        if ($action === 'sales') {
+            $query->where('transaction_type', 'OUT');
+        } elseif ($action === 'purchase') {
+            $query->where('transaction_type', 'IN');
+        }
+
+        $page = $query
             ->orderByDesc('date')
             ->orderByDesc('created_at')
             ->orderByDesc('id')
@@ -705,7 +711,7 @@ class DeveloperInventoryControlController extends Controller
     public function updateLedgerEntry(Request $request, int $ledgerId): JsonResponse
     {
         $this->ensureDeveloper($request);
-        $data = $this->validateLedgerPayload($request);
+        $data = $this->validateLedgerPayload($request, true);
         $product = Product::on('masterlist')->findOrFail((int) $data['product_id']);
 
         DB::connection('ledger')->transaction(function () use ($data, $product, $ledgerId) {
@@ -714,23 +720,42 @@ class DeveloperInventoryControlController extends Controller
             abort_if((int) $existing->product_id !== (int) $product->id, 422, 'The selected product does not match this ledger entry.');
 
             $action = $data['action'];
-            $quantity = (int) $data['quantity'];
-            $price = (float) $data['price'];
             $createdAt = Carbon::parse($data['created_at'], 'Asia/Manila')->format('Y-m-d H:i:s');
+            $entityName = trim((string) ($data['entity_name'] ?? ''));
+            $transactionNumber = trim((string) ($data['transaction_number'] ?? ''));
+            $referenceNumber = trim((string) ($data['reference_number'] ?? ''));
 
-            DB::connection('ledger')->table('product_ledgers')->where('id', $ledgerId)->update([
-                'transaction_type' => $action === 'sales' ? 'OUT' : 'IN',
+            if ($action === 'other') {
+                $quantityIn = (int) ($data['quantity_in'] ?? 0);
+                $quantityOut = (int) ($data['quantity_out'] ?? 0);
+                $update = [
+                    'transaction_type' => (string) ($existing->transaction_type ?? ''),
+                    'quantity_in' => $quantityIn,
+                    'quantity_out' => $quantityOut,
+                    'processed_actual_qty' => max($quantityIn, $quantityOut),
+                    'price' => (float) ($data['price'] ?? 0),
+                    'cost' => (float) ($data['cost'] ?? 0),
+                ];
+            } else {
+                $quantity = (int) ($data['quantity'] ?? 0);
+                $price = (float) ($data['price'] ?? 0);
+                $update = [
+                    'transaction_type' => $action === 'sales' ? 'OUT' : 'IN',
+                    'quantity_in' => $action === 'purchase' ? $quantity : 0,
+                    'quantity_out' => $action === 'sales' ? $quantity : 0,
+                    'processed_actual_qty' => $quantity,
+                    'price' => $action === 'sales' ? $price : 0,
+                    'cost' => $action === 'purchase' ? $price : (float) ($existing->cost ?? $product->cost ?? 0),
+                ];
+            }
+
+            DB::connection('ledger')->table('product_ledgers')->where('id', $ledgerId)->update($update + [
                 'date' => $data['date'],
-                'transaction_number' => $data['transaction_number'],
-                'reference_number' => $data['reference_number'] ?: null,
-                'entity_name' => $data['entity_name'],
-                'quantity_in' => $action === 'purchase' ? $quantity : 0,
-                'quantity_out' => $action === 'sales' ? $quantity : 0,
-                'processed_actual_qty' => $quantity,
+                'transaction_number' => $transactionNumber,
+                'reference_number' => $referenceNumber !== '' ? $referenceNumber : null,
+                'entity_name' => $entityName !== '' ? $entityName : null,
                 'balance_stock' => (int) $data['balance_stock'],
                 'oum' => $data['oum'] ?: ($product->unit ?: null),
-                'price' => $action === 'sales' ? $price : 0,
-                'cost' => $action === 'purchase' ? $price : (float) ($existing->cost ?? $product->cost ?? 0),
                 // W68_DEVELOPER_LEDGER_REMARKS_20261212: editing must NOT rewrite remarks. Save only a newly typed non-empty Remarks; otherwise keep the existing remarks exactly as-is.
                 'remarks' => trim((string) ($data['remarks'] ?? '')) !== '' ? trim((string) $data['remarks']) : ($existing->remarks ?? null),
                 'updated_at' => now('Asia/Manila')->format('Y-m-d H:i:s'),
@@ -792,23 +817,33 @@ class DeveloperInventoryControlController extends Controller
         ]);
     }
 
-    private function validateLedgerPayload(Request $request): array
+    private function validateLedgerPayload(Request $request, bool $isUpdate = false): array
     {
-        $validator = Validator::make($request->all(), [
+        $action = (string) $request->input('action', '');
+        $isOtherUpdate = $isUpdate && $action === 'other';
+
+        $rules = [
             'product_id' => ['required', 'integer', 'min:1'],
-            'action' => ['required', 'in:sales,purchase'],
+            'action' => ['required', $isUpdate ? 'in:sales,purchase,other' : 'in:sales,purchase'],
             'date' => ['required', 'date'],
-            'entity_name' => ['required', 'string', 'max:255'],
-            'transaction_number' => ['required', 'string', 'max:255'],
+            'entity_name' => [$isUpdate ? 'nullable' : 'required', 'string', 'max:255'],
+            'transaction_number' => [$isUpdate ? 'nullable' : 'required', 'string', 'max:255'],
             'reference_number' => ['nullable', 'string', 'max:255'],
-            'quantity' => ['required', 'integer', 'min:1'],
+            'quantity' => $isOtherUpdate
+                ? ['nullable', 'integer', 'min:0']
+                : ['required', 'integer', $isUpdate ? 'min:0' : 'min:1'],
+            'quantity_in' => ['nullable', 'integer', 'min:0'],
+            'quantity_out' => ['nullable', 'integer', 'min:0'],
             'balance_stock' => ['required', 'integer'],
             'oum' => ['nullable', 'string', 'max:255'],
-            'price' => ['required', 'numeric', 'min:0'],
+            'price' => [$isOtherUpdate ? 'nullable' : 'required', 'numeric', 'min:0'],
+            'cost' => ['nullable', 'numeric', 'min:0'],
             'remarks' => ['nullable', 'string', 'max:1000'],
             'created_at' => ['required', 'date'],
             'channel' => ['required', 'in:online,local'],
-        ]);
+        ];
+
+        $validator = Validator::make($request->all(), $rules);
 
         if ($validator->fails()) {
             abort(response()->json([
@@ -922,22 +957,39 @@ class DeveloperInventoryControlController extends Controller
         $remarks = (string) ($row->remarks ?? '');
         $channel = str_contains(strtoupper($remarks), 'CHANNEL=ONLINE') ? 'online' : 'local';
         $createdAt = $row->created_at ? Carbon::parse($row->created_at, 'Asia/Manila') : null;
+        $transactionType = (string) ($row->transaction_type ?? '');
+        $normalizedType = strtoupper(trim($transactionType));
+        $rowAction = $normalizedType === 'OUT'
+            ? 'sales'
+            : ($normalizedType === 'IN' ? 'purchase' : 'other');
+        $rawPrice = (float) ($row->price ?? 0);
+        $rawCost = (float) ($row->cost ?? 0);
+        $quantityIn = (int) ($row->quantity_in ?? 0);
+        $quantityOut = (int) ($row->quantity_out ?? 0);
+        $displayQuantity = $rowAction === 'sales'
+            ? $quantityOut
+            : ($rowAction === 'purchase' ? $quantityIn : ($quantityIn > 0 ? $quantityIn : $quantityOut));
+        $displayPrice = $rowAction === 'sales'
+            ? $rawPrice
+            : ($rowAction === 'purchase' ? $rawCost : ($rawPrice > 0 ? $rawPrice : $rawCost));
 
         return [
             'id' => (int) $row->id,
             'product_id' => (int) $row->product_id,
-            'action' => $action,
-            'transaction_type' => (string) $row->transaction_type,
+            'action' => $rowAction,
+            'transaction_type' => $transactionType,
             'date' => (string) $row->date,
             'entity_name' => (string) ($row->entity_name ?? ''),
             'transaction_number' => (string) ($row->transaction_number ?? ''),
             'reference_number' => (string) ($row->reference_number ?? ''),
-            'quantity' => $action === 'sales' ? (int) $row->quantity_out : (int) $row->quantity_in,
-            'quantity_in' => (int) $row->quantity_in,
-            'quantity_out' => (int) $row->quantity_out,
+            'quantity' => $displayQuantity,
+            'quantity_in' => $quantityIn,
+            'quantity_out' => $quantityOut,
             'balance_stock' => (int) $row->balance_stock,
             'oum' => (string) ($row->oum ?? ''),
-            'price' => (float) ($action === 'sales' ? $row->price : $row->cost),
+            'price' => $displayPrice,
+            'raw_price' => $rawPrice,
+            'raw_cost' => $rawCost,
             'remarks' => $remarks,
             'channel' => $channel,
             'source_type' => (string) ($row->source_type ?? ''),

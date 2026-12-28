@@ -805,6 +805,7 @@ const ledgerEntryForm = document.getElementById('ledgerEntryForm');
 const ledgerEntryModalTitle = document.getElementById('ledgerEntryModalTitle');
 const ledgerEntryProductText = document.getElementById('ledgerEntryProductText');
 const ledgerEntryId = document.getElementById('ledgerEntryId');
+const ledgerEntryAction = document.getElementById('ledgerEntryAction');
 const ledgerEntryIdDisplay = document.getElementById('ledgerEntryIdDisplay');
 const ledgerTransactionType = document.getElementById('ledgerTransactionType');
 const ledgerEntryDate = document.getElementById('ledgerEntryDate');
@@ -812,12 +813,22 @@ const ledgerEntryCreatedAt = document.getElementById('ledgerEntryCreatedAt');
 const ledgerEntityName = document.getElementById('ledgerEntityName');
 const ledgerTransactionNumber = document.getElementById('ledgerTransactionNumber');
 const ledgerReferenceNumber = document.getElementById('ledgerReferenceNumber');
+const ledgerQtyField = document.getElementById('ledgerQtyField');
 const ledgerQuantity = document.getElementById('ledgerQuantity');
 const ledgerQuantityLabel = document.getElementById('ledgerQuantityLabel');
+const ledgerOtherQtyInField = document.getElementById('ledgerOtherQtyInField');
+const ledgerOtherQtyIn = document.getElementById('ledgerOtherQtyIn');
+const ledgerOtherQtyOutField = document.getElementById('ledgerOtherQtyOutField');
+const ledgerOtherQtyOut = document.getElementById('ledgerOtherQtyOut');
 const ledgerBalanceStock = document.getElementById('ledgerBalanceStock');
 const ledgerOum = document.getElementById('ledgerOum');
+const ledgerPriceField = document.getElementById('ledgerPriceField');
 const ledgerPrice = document.getElementById('ledgerPrice');
 const ledgerPriceLabel = document.getElementById('ledgerPriceLabel');
+const ledgerOtherPriceField = document.getElementById('ledgerOtherPriceField');
+const ledgerOtherPrice = document.getElementById('ledgerOtherPrice');
+const ledgerOtherCostField = document.getElementById('ledgerOtherCostField');
+const ledgerOtherCost = document.getElementById('ledgerOtherCost');
 const ledgerRemarks = document.getElementById('ledgerRemarks');
 const saveLedgerEntryBtn = document.getElementById('saveLedgerEntryBtn');
 const ledgerDeleteConfirmModal = document.getElementById('ledgerDeleteConfirmModal');
@@ -1415,6 +1426,14 @@ async function loadProductSelector(page = 1) {
     }
 }
 
+function updateLedgerAddButtonState() {
+    if (!openLedgerEntryModalBtn) return;
+    const isAll = (ledgerActionSelect?.value || 'sales') === 'all';
+    const hasProduct = Boolean(productLedgerState.selectedProduct);
+    openLedgerEntryModalBtn.disabled = !hasProduct || isAll;
+    openLedgerEntryModalBtn.title = isAll ? 'Switch Action to Sales or Purchase to add a new entry.' : '';
+}
+
 function selectLedgerProduct(product) {
     productLedgerState.selectedProduct = product;
     productLedgerState.latestBalance = Number(product.ledger_inventory || 0);
@@ -1422,7 +1441,7 @@ function selectLedgerProduct(product) {
     if (selectedProductCode) selectedProductCode.textContent = product.product_code || `Product #${product.id}`;
     if (selectedProductDetails) selectedProductDetails.textContent = `${product.part_number || 'No part number'} · ${product.description || 'No description'} · ${product.application || 'No application'}`;
     if (selectedProductLedgerBalance) selectedProductLedgerBalance.textContent = productLedgerState.latestBalance.toLocaleString();
-    if (openLedgerEntryModalBtn) openLedgerEntryModalBtn.disabled = false;
+    updateLedgerAddButtonState();
     hideModal(productSelectorModal);
     loadProductLedgerEntries(1);
 }
@@ -1453,13 +1472,84 @@ clearProductFiltersBtn?.addEventListener('click', () => {
     loadProductSelector(1);
 });
 
-function updateLedgerActionLabels() {
-    const isSales = (ledgerActionSelect?.value || 'sales') === 'sales';
-    if (ledgerQuantityHeading) ledgerQuantityHeading.textContent = isSales ? 'Qty Out' : 'Qty In';
-    if (ledgerPriceHeading) ledgerPriceHeading.textContent = isSales ? 'Price' : 'Cost';
-    if (ledgerQuantityLabel) ledgerQuantityLabel.textContent = isSales ? 'Qty Out' : 'Qty In';
-    if (ledgerPriceLabel) ledgerPriceLabel.textContent = isSales ? 'Price' : 'Cost';
-    if (ledgerTransactionType) ledgerTransactionType.value = isSales ? 'OUT' : 'IN';
+function formatLedgerTypeBadge(transactionType) {
+    const raw = String(transactionType ?? '').trim();
+    const upper = raw.toUpperCase();
+    if (upper === 'OUT') {
+        return '<span class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-700">OUT</span>';
+    }
+    if (upper === 'IN') {
+        return '<span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-700">IN</span>';
+    }
+    const label = raw === '' ? 'BLANK' : raw;
+    return `<span class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800">${escapeDeveloperHtml(label)}</span>`;
+}
+
+function formatLedgerQuantityCell(row, viewAction) {
+    if (viewAction !== 'all') {
+        return escapeDeveloperHtml(Number(row.quantity || 0).toLocaleString());
+    }
+    const qtyIn = Number(row.quantity_in || 0);
+    const qtyOut = Number(row.quantity_out || 0);
+    if (qtyIn > 0 && qtyOut > 0) {
+        return `<span class="text-emerald-700 font-bold">+${qtyIn.toLocaleString()}</span> / <span class="text-rose-700 font-bold">-${qtyOut.toLocaleString()}</span>`;
+    }
+    if (qtyIn > 0) {
+        return `<span class="text-emerald-700 font-bold">+${qtyIn.toLocaleString()}</span>`;
+    }
+    if (qtyOut > 0) {
+        return `<span class="text-rose-700 font-bold">-${qtyOut.toLocaleString()}</span>`;
+    }
+    return '0';
+}
+
+function formatLedgerPriceCell(row, viewAction) {
+    const formatMoney = (value) => Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (viewAction !== 'all') {
+        return formatMoney(row.price);
+    }
+    const rawPrice = Number(row.raw_price || 0);
+    const rawCost = Number(row.raw_cost || 0);
+    if (row.action === 'sales') {
+        return `<span title="Price">${formatMoney(rawPrice)}</span>`;
+    }
+    if (row.action === 'purchase') {
+        return `<span title="Cost">${formatMoney(rawCost)}</span>`;
+    }
+    if (rawPrice > 0 && rawCost > 0) {
+        return `<span title="Price: ${formatMoney(rawPrice)} | Cost: ${formatMoney(rawCost)}">P ${formatMoney(rawPrice)} / C ${formatMoney(rawCost)}</span>`;
+    }
+    return formatMoney(row.price);
+}
+
+function updateLedgerActionLabels(modalAction = null) {
+    const viewAction = ledgerActionSelect?.value || 'sales';
+    if (ledgerQuantityHeading) {
+        ledgerQuantityHeading.textContent = viewAction === 'all' ? 'Qty In / Out' : (viewAction === 'sales' ? 'Qty Out' : 'Qty In');
+    }
+    if (ledgerPriceHeading) {
+        ledgerPriceHeading.textContent = viewAction === 'all' ? 'Price / Cost' : (viewAction === 'sales' ? 'Price' : 'Cost');
+    }
+
+    const activeModalAction = modalAction || (viewAction === 'purchase' ? 'purchase' : 'sales');
+    const isOther = activeModalAction === 'other';
+    if (ledgerQuantityLabel) ledgerQuantityLabel.textContent = activeModalAction === 'sales' ? 'Qty Out' : 'Qty In';
+    if (ledgerPriceLabel) ledgerPriceLabel.textContent = activeModalAction === 'sales' ? 'Price' : 'Cost';
+    if (ledgerTransactionType && !isOther) ledgerTransactionType.value = activeModalAction === 'sales' ? 'OUT' : 'IN';
+
+    ledgerQtyField?.classList.toggle('hidden', isOther);
+    ledgerPriceField?.classList.toggle('hidden', isOther);
+    ledgerOtherQtyInField?.classList.toggle('hidden', !isOther);
+    ledgerOtherQtyOutField?.classList.toggle('hidden', !isOther);
+    ledgerOtherPriceField?.classList.toggle('hidden', !isOther);
+    ledgerOtherCostField?.classList.toggle('hidden', !isOther);
+    if (ledgerQuantity) ledgerQuantity.required = !isOther;
+    if (ledgerPrice) ledgerPrice.required = !isOther;
+    if (ledgerOtherQtyIn) ledgerOtherQtyIn.required = isOther;
+    if (ledgerOtherQtyOut) ledgerOtherQtyOut.required = isOther;
+    if (ledgerOtherPrice) ledgerOtherPrice.required = isOther;
+    if (ledgerOtherCost) ledgerOtherCost.required = isOther;
+    updateLedgerAddButtonState();
 }
 
 async function loadProductLedgerEntries(page = 1) {
@@ -1471,13 +1561,13 @@ async function loadProductLedgerEntries(page = 1) {
         productLedgerState.entries.clear();
         productLedgerState.page = 1;
         productLedgerState.lastPage = 1;
-        if (productLedgerTableBody) productLedgerTableBody.innerHTML = '<tr><td colspan="12" class="developer-empty-cell">Select a product to load its ledger entries.</td></tr>';
+        if (productLedgerTableBody) productLedgerTableBody.innerHTML = '<tr><td colspan="13" class="developer-empty-cell">Select a product to load its ledger entries.</td></tr>';
         if (selectedProductLedgerBalance) selectedProductLedgerBalance.textContent = '—';
-        if (openLedgerEntryModalBtn) openLedgerEntryModalBtn.disabled = true;
+        updateLedgerAddButtonState();
         return;
     }
 
-    if (productLedgerTableBody) productLedgerTableBody.innerHTML = '<tr><td colspan="12" class="developer-empty-cell">Loading product ledger entries...</td></tr>';
+    if (productLedgerTableBody) productLedgerTableBody.innerHTML = '<tr><td colspan="13" class="developer-empty-cell">Loading product ledger entries...</td></tr>';
     const params = new URLSearchParams({ product_id: String(product.id), action, page: String(page), per_page: '15' });
 
     try {
@@ -1497,26 +1587,28 @@ async function loadProductLedgerEntries(page = 1) {
         if (productLedgerNextBtn) productLedgerNextBtn.disabled = productLedgerState.page >= productLedgerState.lastPage;
 
         if (rows.length === 0) {
-            productLedgerTableBody.innerHTML = `<tr><td colspan="12" class="developer-empty-cell">No ${action} ledger entries found for this product.</td></tr>`;
+            const emptyLabel = action === 'all' ? 'No ledger entries found for this product.' : `No ${action} ledger entries found for this product.`;
+            productLedgerTableBody.innerHTML = `<tr><td colspan="13" class="developer-empty-cell">${emptyLabel}</td></tr>`;
             return;
         }
 
         productLedgerTableBody.innerHTML = rows.map((row) => `<tr>
             <td class="font-bold text-slate-900">${Number(row.id)}</td>
+            <td>${formatLedgerTypeBadge(row.transaction_type)}</td>
             <td>${escapeDeveloperHtml(row.date)}</td>
             <td>${escapeDeveloperHtml(row.entity_name)}</td>
             <td>${escapeDeveloperHtml(row.transaction_number)}</td>
             <td>${escapeDeveloperHtml(row.reference_number)}</td>
-            <td class="text-right">${Number(row.quantity || 0).toLocaleString()}</td>
+            <td class="text-right">${formatLedgerQuantityCell(row, action)}</td>
             <td class="text-right font-bold">${Number(row.balance_stock || 0).toLocaleString()}</td>
             <td>${escapeDeveloperHtml(row.oum)}</td>
-            <td class="text-right">${Number(row.price || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+            <td class="text-right">${formatLedgerPriceCell(row, action)}</td>
             <td><span class="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold uppercase text-slate-600">${escapeDeveloperHtml(row.channel)}</span></td>
             <td>${escapeDeveloperHtml(row.created_at || '')}</td>
             <td><div class="flex gap-1"><button type="button" class="developer-row-action ledger-edit-btn" data-ledger-id="${Number(row.id)}">Edit</button><button type="button" class="developer-row-action is-danger ledger-delete-btn" data-ledger-id="${Number(row.id)}">Delete</button></div></td>
         </tr>`).join('');
     } catch (error) {
-        productLedgerTableBody.innerHTML = `<tr><td colspan="12" class="developer-empty-cell text-rose-600">${escapeDeveloperHtml(error.message)}</td></tr>`;
+        productLedgerTableBody.innerHTML = `<tr><td colspan="13" class="developer-empty-cell text-rose-600">${escapeDeveloperHtml(error.message)}</td></tr>`;
     }
 }
 
@@ -1540,23 +1632,42 @@ function openLedgerModal(entry = null) {
         return;
     }
 
-    updateLedgerActionLabels();
-    const action = ledgerActionSelect?.value || 'sales';
+    const selectedAction = ledgerActionSelect?.value || 'sales';
+    if (!entry && selectedAction === 'all') {
+        showToast('Switch Action to Sales or Purchase to add a new entry.');
+        return;
+    }
+
+    const action = entry ? (entry.action || (selectedAction === 'purchase' ? 'purchase' : 'sales')) : selectedAction;
     ledgerEntryForm?.reset();
+    if (ledgerEntryAction) ledgerEntryAction.value = action;
+    updateLedgerActionLabels(action);
     ledgerEntryId.value = entry ? String(entry.id) : '';
     ledgerEntryIdDisplay.value = entry ? String(entry.id) : 'Auto Increment';
-    ledgerEntryModalTitle.textContent = entry ? `Edit ${action === 'sales' ? 'Sales' : 'Purchase'} Ledger Entry` : `Add ${action === 'sales' ? 'Sales' : 'Purchase'} Ledger Entry`;
+    if (entry) {
+        const typeLabel = action === 'sales' ? 'Sales' : (action === 'purchase' ? 'Purchase' : (String(entry.transaction_type || '').trim() || 'Ledger'));
+        ledgerEntryModalTitle.textContent = `Edit ${typeLabel} Ledger Entry`;
+    } else {
+        ledgerEntryModalTitle.textContent = `Add ${action === 'sales' ? 'Sales' : 'Purchase'} Ledger Entry`;
+    }
     ledgerEntryProductText.textContent = `${product.product_code} — ${product.part_number || 'No part number'}`;
-    ledgerTransactionType.value = action === 'sales' ? 'OUT' : 'IN';
+    ledgerTransactionType.value = action === 'sales' ? 'OUT' : (action === 'purchase' ? 'IN' : (String(entry?.transaction_type || '').trim() || '(Blank)'));
     ledgerEntryDate.value = entry?.date || localDateValue();
     ledgerEntryCreatedAt.value = entry?.created_at_input || localDateTimeInputValue();
     ledgerEntityName.value = entry?.entity_name || '';
     ledgerTransactionNumber.value = entry?.transaction_number || '';
     ledgerReferenceNumber.value = entry?.reference_number || '';
+    ledgerEntityName.required = !entry;
+    ledgerTransactionNumber.required = !entry;
+    ledgerQuantity.min = entry ? '0' : '1';
     ledgerQuantity.value = entry?.quantity ?? 1;
+    if (ledgerOtherQtyIn) ledgerOtherQtyIn.value = entry?.quantity_in ?? 0;
+    if (ledgerOtherQtyOut) ledgerOtherQtyOut.value = entry?.quantity_out ?? 0;
     ledgerBalanceStock.value = entry?.balance_stock ?? productLedgerState.latestBalance;
     ledgerOum.value = entry?.oum || product.unit || '';
     ledgerPrice.value = entry?.price ?? (action === 'purchase' ? Number(product.cost || 0) : 0);
+    if (ledgerOtherPrice) ledgerOtherPrice.value = entry?.raw_price ?? 0;
+    if (ledgerOtherCost) ledgerOtherCost.value = entry?.raw_cost ?? 0;
     if (ledgerRemarks) ledgerRemarks.value = entry?.remarks || '';
     const channel = entry?.channel || 'online';
     const channelRadio = ledgerEntryForm?.querySelector(`input[name="ledger_channel"][value="${channel}"]`);
@@ -1589,8 +1700,8 @@ productLedgerTableBody?.addEventListener('click', (event) => {
 ledgerEntryForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const product = productLedgerState.selectedProduct;
-    const action = ledgerActionSelect?.value || 'sales';
     const editingId = Number(ledgerEntryId?.value || 0);
+    const action = editingId ? (ledgerEntryAction?.value || 'sales') : (ledgerActionSelect?.value || 'sales');
     if (!product) return;
 
     const payload = {
@@ -1600,14 +1711,21 @@ ledgerEntryForm?.addEventListener('submit', async (event) => {
         entity_name: ledgerEntityName.value.trim(),
         transaction_number: ledgerTransactionNumber.value.trim(),
         reference_number: ledgerReferenceNumber.value.trim(),
-        quantity: Number(ledgerQuantity.value),
         balance_stock: Number(ledgerBalanceStock.value),
         oum: ledgerOum.value.trim(),
-        price: Number(ledgerPrice.value),
         remarks: ledgerRemarks ? ledgerRemarks.value : '',
         created_at: ledgerEntryCreatedAt.value,
         channel: ledgerEntryForm.querySelector('input[name="ledger_channel"]:checked')?.value || 'online',
     };
+    if (action === 'other') {
+        payload.quantity_in = Number(ledgerOtherQtyIn?.value || 0);
+        payload.quantity_out = Number(ledgerOtherQtyOut?.value || 0);
+        payload.price = Number(ledgerOtherPrice?.value || 0);
+        payload.cost = Number(ledgerOtherCost?.value || 0);
+    } else {
+        payload.quantity = Number(ledgerQuantity.value);
+        payload.price = Number(ledgerPrice.value);
+    }
 
     const originalText = saveLedgerEntryBtn.textContent;
     saveLedgerEntryBtn.disabled = true;
