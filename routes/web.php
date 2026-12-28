@@ -30293,52 +30293,128 @@ $customerTotalBalance += $balance;
             return response()->json(['success' => false, 'message' => 'No data to display.'], 422);
         }
 
-        // W68_SOA_PAGINATION_FIX_20261112
-        // Smart pagination that respects real A4 height:
-        // Page 1 has Company Header + Customer Box (~60mm), leaving space for max ~26 rows.
-        // Subsequent middle pages have no Customer Box (~40mm), fitting max ~32 rows.
-        // Last page includes the Payment Summary (~60mm), fitting max ~30 rows.
-        // Balances rows across pages so middle/end pages don't overflow or have lone orphan rows.
-        $paginateCustomerTransactions = static function (array $txns): array {
+        // W68_SOA_PAGINATION_FIX_20261228
+        // Fill each printable page before breaking (do not split 26-40 row
+        // statements in half with ceil($total / 2)). Estimate wrapped lines
+        // for Invoice No., Remarks, and Customer Box so long addresses never
+        // overflow A4 or US Letter print sheets.
+        $estimateWrappedLines = static function (string $text, int $maxChars): int {
+            $text = trim($text);
+            if ($text === '') return 1;
+            $maxChars = max(1, $maxChars);
+            $totalLines = 0;
+
+            foreach (preg_split("/\r\n|\r|\n/u", $text) ?: [''] as $segment) {
+                $segment = trim($segment);
+                if ($segment === '') {
+                    $totalLines += 1;
+                    continue;
+                }
+
+                $words = preg_split('/\s+/u', $segment) ?: [];
+                $lineLen = 0;
+                $lines = 1;
+
+                foreach ($words as $word) {
+                    $wLen = mb_strlen($word, 'UTF-8');
+                    if ($wLen > $maxChars) {
+                        if ($lineLen > 0) {
+                            $lines++;
+                            $lineLen = 0;
+                        }
+                        $lines += (int) floor(($wLen - 1) / $maxChars);
+                        $lineLen = (($wLen - 1) % $maxChars) + 1;
+                        continue;
+                    }
+
+                    $needed = $lineLen === 0 ? $wLen : $lineLen + 1 + $wLen;
+                    if ($needed <= $maxChars) {
+                        $lineLen = $needed;
+                    } else {
+                        $lines++;
+                        $lineLen = $wLen;
+                    }
+                }
+
+                $totalLines += $lines;
+            }
+
+            return max(1, $totalLines);
+        };
+
+        $paginateCustomerTransactions = static function (array $txns, object $cust) use ($estimateWrappedLines): array {
             $total = count($txns);
             if ($total === 0) return [];
 
-            // Case 1: Fits entirely on a single page (with customer box + payment summary)
-            if ($total <= 25) {
+            // Safe height budget in px at 96dpi for @page margin 10mm 12mm:
+            // A4 printable = 1047px (277mm); US Letter = 980px (259.4mm).
+            // 965px (~255mm) fits both cleanly with safety margin.
+            // Calibrated against rendered Chrome measurements:
+            // header+date+thead = 141.1px, customerBox(3 lines) = 66.9px,
+            // single row = 20.9px (+14.4px/extra line), summary+instr = 73.5px.
+            $maxPagePx = 965.0;
+            $headerPx = 142.0; // company-header + date-range + table thead
+            $linePx = 14.5;
+            $rowChromePx = 6.5; // top/bottom cell padding + border
+
+            $custNameLines = $estimateWrappedLines((string) ($cust->name ?? ''), 86);
+            $custAddr = trim((string) ($cust->address ?? ''));
+            $custAddrLines = $custAddr !== '' ? $estimateWrappedLines($custAddr, 86) : 0;
+            // customer-box border/padding/margin + name + optional address + customer code
+            $customerBoxPx = 19.0 + (($custNameLines + $custAddrLines + 1) * 16.0);
+            $summaryPx = 74.0; // payment-summary + payment-instruction
+
+            $rowHeights = [];
+            foreach ($txns as $row) {
+                $invoiceLines = $estimateWrappedLines((string) ($row['invoice_no'] ?? ''), 18);
+                $remarksText = trim((string) ($row['remarks'] ?? ''));
+                $remarksLines = $remarksText !== '' ? $estimateWrappedLines($remarksText, 28) : 1;
+                $rowLines = max(1, $invoiceLines, $remarksLines);
+                $rowHeights[] = $rowChromePx + ($rowLines * $linePx);
+            }
+
+            $totalRowsPx = array_sum($rowHeights);
+            if ($headerPx + $customerBoxPx + $totalRowsPx + $summaryPx <= $maxPagePx) {
                 return [$txns];
             }
 
-            // Case 2: Fits on 2 pages (page 1: max 26, page 2: max 30 -> total max 56)
-            if ($total <= 56) {
-                $page1Count = (int) min(26, ceil($total / 2));
-                return [
-                    array_slice($txns, 0, $page1Count),
-                    array_slice($txns, $page1Count),
-                ];
-            }
-
-            // Case 3: 3 or more pages
             $chunks = [];
             $offset = 0;
-            $firstPageCount = 26;
-            $chunks[] = array_slice($txns, 0, $firstPageCount);
-            $offset += $firstPageCount;
+            $pageIndex = 0;
 
             while ($offset < $total) {
-                $rem = $total - $offset;
-                if ($rem <= 30) {
+                $isFirst = ($pageIndex === 0);
+                $basePx = $headerPx + ($isFirst ? $customerBoxPx : 0.0);
+                $remainingRowsPx = array_sum(array_slice($rowHeights, $offset));
+
+                // Remaining rows fit on this final page together with payment summary.
+                if ($basePx + $remainingRowsPx + $summaryPx <= $maxPagePx) {
                     $chunks[] = array_slice($txns, $offset);
                     break;
                 }
-                if ($rem <= 62) {
-                    $pCount = (int) min(32, ceil($rem / 2));
-                    $chunks[] = array_slice($txns, $offset, $pCount);
-                    $offset += $pCount;
-                    $chunks[] = array_slice($txns, $offset);
-                    break;
+
+                // Otherwise fill this page to capacity before moving to the next page.
+                $limitPx = $maxPagePx - $basePx;
+                $usedPx = 0.0;
+                $count = 0;
+
+                while ($offset + $count < $total) {
+                    $h = $rowHeights[$offset + $count];
+                    if ($count > 0 && $usedPx + $h > $limitPx) {
+                        break;
+                    }
+                    $usedPx += $h;
+                    $count++;
                 }
-                $chunks[] = array_slice($txns, $offset, 32);
-                $offset += 32;
+
+                // Never leave 0 rows for the summary-only final page.
+                if ($offset + $count >= $total && $count > 1) {
+                    $count--;
+                }
+
+                $chunks[] = array_slice($txns, $offset, $count);
+                $offset += $count;
+                $pageIndex++;
             }
 
             return $chunks;
@@ -30351,7 +30427,7 @@ $customerTotalBalance += $balance;
             $txns = $section['transactions'];
             $totalBalance = $section['total_balance'];
 
-            $chunks = $paginateCustomerTransactions($txns);
+            $chunks = $paginateCustomerTransactions($txns, $cust);
             $chunkCount = count($chunks);
 
             foreach ($chunks as $chunkIndex => $chunk) {

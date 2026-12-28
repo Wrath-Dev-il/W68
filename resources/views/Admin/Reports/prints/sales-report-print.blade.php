@@ -6,89 +6,92 @@
     <style>
         @page {
             size: A4 portrait;
-            margin: 12mm 15mm;
+            margin: 10mm 12mm;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
             font-family: 'Courier New', Courier, monospace;
-            font-size: 10px;
+            font-size: 11px;
             color: #000;
-            line-height: 1.3;
+            line-height: 1.25;
         }
         .page {
             page-break-after: always;
-            page-break-inside: avoid;
-            break-inside: avoid;
-            display: flex;
-            flex-direction: column;
-            min-height: 255mm;
+            break-after: page;
             box-sizing: border-box;
         }
         .page:last-child {
             page-break-after: auto;
+            break-after: auto;
         }
 
+        .company-header,
+        .customer-box,
+        .payment-summary,
+        .payment-instruction,
         table.soa-table tr {
             page-break-inside: avoid;
             break-inside: avoid;
         }
 
         .statement-table-wrapper {
-            flex: 1;
+            width: 100%;
         }
 
         /* Company Header */
         .company-header {
             text-align: center;
             font-weight: bold;
-            margin-bottom: 6px;
+            margin-bottom: 4px;
             padding-bottom: 4px;
             border-bottom: 2px solid #000;
         }
         .company-header .company-name {
             font-size: 15px;
             text-transform: uppercase;
-            letter-spacing: 1px;
+            letter-spacing: 0.8px;
         }
         .company-header .company-address {
-            font-size: 15px;
+            font-size: 12px;
             font-weight: normal;
-            margin-top: 2px;
+            margin-top: 1px;
         }
         .company-header .company-contact {
-            font-size: 15px;
+            font-size: 11px;
             font-weight: normal;
             margin-top: 1px;
         }
         .company-header .statement-title {
-            font-size: 15px;
-            margin-top: 3px;
+            font-size: 13px;
+            margin-top: 2px;
             text-transform: uppercase;
         }
         .company-header .soa-date {
-            font-size: 13px;
+            font-size: 11.5px;
             font-weight: normal;
-            margin-top: 2px;
+            margin-top: 1px;
         }
 
         /* Date Range */
         .date-range {
             text-align: center;
             font-weight: bold;
-            font-size: 15px;
-            margin: 4px 0 6px 0;
+            font-size: 12.5px;
+            margin: 3px 0 5px 0;
         }
 
         /* Customer Box */
         .customer-box {
             border: 2px solid #000;
-            padding: 6px 8px;
-            margin-bottom: 6px;
+            padding: 5px 8px;
+            margin-bottom: 5px;
             font-weight: bold;
-            font-size: 15px;
+            font-size: 12.5px;
+            overflow-wrap: break-word;
+            word-wrap: break-word;
         }
         .customer-box .customer-name {
-            font-size: 15px;
+            font-size: 12.5px;
             text-transform: uppercase;
         }
         .customer-box .customer-code {
@@ -99,57 +102,75 @@
         table.soa-table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 9px;
+            table-layout: fixed;
+            font-size: 11.5px;
+        }
+        table.soa-table thead {
+            display: table-header-group;
         }
         table.soa-table thead th {
             border-bottom: 2px solid #000;
             border-top: 2px solid #000;
-            padding: 4px 4px;
+            padding: 4px 3px;
             text-align: left;
             font-weight: bold;
             text-transform: uppercase;
-            font-size: 15px;
+            font-size: 11.5px;
+            white-space: nowrap;
         }
         table.soa-table thead th.right {
             text-align: right;
         }
         table.soa-table tbody td {
             border-bottom: 1px solid #ccc;
-            padding: 3px 4px;
+            padding: 2.5px 3px;
             vertical-align: top;
-            font-size: 13px;
+            font-size: 11.5px;
             font-weight: bold;
+            line-height: 1.25;
+            overflow-wrap: break-word;
+            word-wrap: break-word;
+        }
+        table.soa-table tbody td.date-cell {
+            white-space: nowrap;
         }
         table.soa-table tbody td.right {
             text-align: right;
             font-family: 'Courier New', Courier, monospace;
+            white-space: nowrap;
         }
         table.soa-table tbody td.mono {
             font-family: 'Courier New', Courier, monospace;
+            overflow-wrap: anywhere;
+            word-break: break-word;
         }
         table.soa-table th.col-remarks,
         table.soa-table td.col-remarks {
-            padding-left: 14px;
+            padding-left: 10px;
+            overflow-wrap: anywhere;
+            word-break: break-word;
         }
 
         /* Payment Summary */
         .payment-summary {
             text-align: right;
             font-weight: bold;
-            font-size: 15px;
-            padding-top: 4px;
+            font-size: 13px;
+            margin-top: 8px;
+            padding-top: 5px;
             border-top: 1px solid #000;
         }
         .payment-summary .amount {
-            font-size: 15px;
+            font-size: 13px;
         }
 
         /* Payment Instruction Footer */
         .payment-instruction {
             text-align: center;
             font-weight: bold;
-            font-size: 15px;
-            padding-top: 6px;
+            font-size: 12.5px;
+            margin-top: 6px;
+            padding-top: 5px;
             border-top: 1px solid #000;
         }
 
@@ -159,11 +180,14 @@
             bottom: 0;
             left: 0;
             right: 0;
-            font-size: 13px;
+            font-size: 11px;
             text-align: left;
             border-top: 1px solid #999;
             padding-top: 3px;
             margin-top: 6px;
+        }
+        .page-footer:empty {
+            display: none;
         }
         .page-footer .page-number {
             float: right;
@@ -196,22 +220,53 @@
         body.edit-mode .edit-status { display: inline; }
 
         @media screen {
-            body { padding: 16px 16px 82px; }
+            body {
+                background: #f1f5f9;
+                padding: 16px 16px 82px;
+            }
+            .page {
+                background: #fff;
+                max-width: 210mm;
+                margin: 0 auto 20px;
+                padding: 10mm 12mm;
+                border: 1px solid #cbd5e1;
+                box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+            }
+            body.is-exporting-pdf {
+                background: #fff !important;
+                padding: 0 !important;
+            }
+            body.is-exporting-pdf .page {
+                max-width: none !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                border: none !important;
+                box-shadow: none !important;
+            }
         }
         @media print {
+            body {
+                background: #fff !important;
+                padding: 0 !important;
+            }
             .no-print { display: none !important; }
             #sales-report-print-document,
             #sales-report-print-document[contenteditable="true"] {
                 outline: none !important;
             }
             .page {
+                background: #fff !important;
+                max-width: none !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                border: none !important;
+                box-shadow: none !important;
                 page-break-after: always !important;
-                page-break-inside: avoid !important;
-                break-inside: avoid !important;
-                min-height: 255mm !important;
+                break-after: page !important;
             }
             .page:last-child {
                 page-break-after: auto !important;
+                break-after: auto !important;
             }
         }
     </style>
@@ -249,18 +304,18 @@
         <table class="soa-table">
             <thead>
                 <tr>
-                    <th style="width: 105px;">Date</th>
-                    <th style="width: 140px;">Invoice No.</th>
-                    <th style="width: 85px;" class="right">Debits</th>
-                    <th style="width: 85px;" class="right">Credits</th>
-                    <th style="width: 85px;" class="right">Balance</th>
-                    <th class="col-remarks">Remarks</th>
+                    <th style="width: 10.5%;">Date</th>
+                    <th style="width: 19%;">Invoice No.</th>
+                    <th style="width: 13.5%;" class="right">Debits</th>
+                    <th style="width: 13.5%;" class="right">Credits</th>
+                    <th style="width: 13.5%;" class="right">Balance</th>
+                    <th style="width: 30%;" class="col-remarks">Remarks</th>
                 </tr>
             </thead>
             <tbody>
                 @foreach($page['rows'] as $row)
                     <tr>
-                        <td>{{ $row['date'] ? \Carbon\Carbon::parse($row['date'])->format('d-M-y') : '' }}</td>
+                        <td class="date-cell">{{ $row['date'] ? \Carbon\Carbon::parse($row['date'])->format('d-M-y') : '' }}</td>
                         <td class="mono">{{ $row['invoice_no'] }}</td>
                         <td class="right">{{ $row['debits'] > 0 ? number_format($row['debits'], 2) : '' }}</td>
                         <td class="right">{{ $row['credits'] > 0 ? number_format($row['credits'], 2) : '' }}</td>
@@ -384,24 +439,25 @@
             return;
         }
 
+        document.body.classList.add('is-exporting-pdf');
+
         const options = {
-            margin: [12, 15, 12, 15],
+            margin: [10, 12, 10, 12],
             filename: 'statement-of-account.pdf',
             image: { type: 'jpeg', quality: 0.98 },
             html2canvas: { scale: 2, useCORS: true },
             jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-            pagebreak: { mode: ['css', 'legacy'], after: '.page' }
+            pagebreak: { mode: ['css', 'legacy'], after: '.page:not(:last-child)' }
         };
 
-        html2pdf().set(options).from(report).save().then(function () {
+        const finishPdfExport = function () {
+            document.body.classList.remove('is-exporting-pdf');
             btn.textContent = 'Export PDF';
             btn.disabled = false;
             if (wasEditing) setEditMode(true);
-        }).catch(function () {
-            btn.textContent = 'Export PDF';
-            btn.disabled = false;
-            if (wasEditing) setEditMode(true);
-        });
+        };
+
+        html2pdf().set(options).from(report).save().then(finishPdfExport).catch(finishPdfExport);
     }
 </script>
 
