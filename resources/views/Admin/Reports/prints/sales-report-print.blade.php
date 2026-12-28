@@ -16,9 +16,13 @@
             line-height: 1.25;
         }
         .page {
+            position: relative;
             page-break-after: always;
             break-after: page;
             box-sizing: border-box;
+        }
+        .page.has-summary {
+            padding-bottom: 22mm;
         }
         .page:last-child {
             page-break-after: auto;
@@ -27,11 +31,20 @@
 
         .company-header,
         .customer-box,
+        .soa-footer,
         .payment-summary,
         .payment-instruction,
         table.soa-table tr {
             page-break-inside: avoid;
             break-inside: avoid;
+        }
+
+        /* Always pin payment summary & check instruction to bottom of its page */
+        .soa-footer {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
         }
 
         .statement-table-wrapper {
@@ -227,10 +240,19 @@
             .page {
                 background: #fff;
                 max-width: 210mm;
+                min-height: 297mm;
                 margin: 0 auto 20px;
                 padding: 10mm 12mm;
                 border: 1px solid #cbd5e1;
                 box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+            }
+            .page.has-summary {
+                padding-bottom: 32mm;
+            }
+            .page.has-summary .soa-footer {
+                left: 12mm;
+                right: 12mm;
+                bottom: 10mm;
             }
             body.is-exporting-pdf {
                 background: #fff !important;
@@ -238,10 +260,20 @@
             }
             body.is-exporting-pdf .page {
                 max-width: none !important;
+                min-height: 0 !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 border: none !important;
                 box-shadow: none !important;
+            }
+            body.is-exporting-pdf .page.has-summary {
+                min-height: 274mm !important;
+                padding-bottom: 22mm !important;
+            }
+            body.is-exporting-pdf .page.has-summary .soa-footer {
+                left: 0 !important;
+                right: 0 !important;
+                bottom: 0 !important;
             }
         }
         @media print {
@@ -264,6 +296,18 @@
                 page-break-after: always !important;
                 break-after: page !important;
             }
+            .page.has-summary {
+                position: relative !important;
+                min-height: 274mm !important;
+                min-height: 99vh !important;
+                padding-bottom: 22mm !important;
+            }
+            .page.has-summary .soa-footer {
+                position: absolute !important;
+                left: 0 !important;
+                right: 0 !important;
+                bottom: 0 !important;
+            }
             .page:last-child {
                 page-break-after: auto !important;
                 break-after: auto !important;
@@ -277,7 +321,7 @@
 
 <main id="sales-report-print-document">
 @foreach($pages as $page)
-    <div class="page">
+    <div class="page{{ !empty($page['show_payment_summary']) ? ' has-summary' : '' }}">
         <!-- Company Header -->
         <div class="company-header">
             <div class="company-name">W68 Autoparts &amp; Service Center</div>
@@ -329,14 +373,16 @@
 
         <!-- Payment Summary (shown only on last page of each customer) -->
         @if($page['show_payment_summary'])
-            <div class="payment-summary">
-                Please pay this amount &nbsp;&nbsp;&nbsp;&nbsp;
-                <span class="amount">{{ number_format($page['total_balance'], 2) }}</span>
-            </div>
+            <div class="soa-footer">
+                <div class="payment-summary">
+                    Please pay this amount &nbsp;&nbsp;&nbsp;&nbsp;
+                    <span class="amount">{{ number_format($page['total_balance'], 2) }}</span>
+                </div>
 
-            <div class="payment-instruction">
-                Please make check payable only to<br>
-                <strong>W68 AUTOPARTS &amp; SERVICE CENTER</strong>
+                <div class="payment-instruction">
+                    Please make check payable only to<br>
+                    <strong>W68 AUTOPARTS &amp; SERVICE CENTER</strong>
+                </div>
             </div>
         @endif
 
