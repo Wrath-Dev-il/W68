@@ -846,6 +846,9 @@ if (!function_exists('hatdogRegularProxyToAdminRoute')) {
             'admin.sales-note.rush-notifications',
             'admin.sales-report.print-soa',
             'admin.sales-report.print-data',
+            'admin.sales-return.finalize',
+            'admin.sales-return.update',
+            'admin.sales-return.delete',
             'admin.inv-adjust.data',
             'admin.inv-adjust.save',
             'admin.inv-adjust.adjusted.update',
@@ -27039,11 +27042,15 @@ Route::post('/admin/sales/sales-return/finalize', function (Request $request) {
         Cache::forget('sales_return:dashboard_return_rows:v2');
 
         return response()->json(['success' => true]);
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
         if (DB::connection('ledger')->transactionLevel() > 0) DB::connection('ledger')->rollBack();
         if (DB::connection('sales')->transactionLevel() > 0) DB::connection('sales')->rollBack();
 
-        \Illuminate\Support\Facades\Log::error('Sales Return Finalize Error: ' . $e->getMessage());
+        \Illuminate\Support\Facades\Log::error('Sales Return Finalize Error: ' . $e->getMessage(), [
+            'exception' => $e::class,
+            'file' => $e->getFile(),
+            'line' => $e->getLine(),
+        ]);
 
         return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
     }
@@ -27298,11 +27305,15 @@ Route::post('/admin/sales/sales-return/update/{id}', function (Request $request,
         ]);
 
         return response()->json(['success' => true]);
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
         if (DB::connection('ledger')->transactionLevel() > 0) DB::connection('ledger')->rollBack();
         if (DB::connection('sales')->transactionLevel() > 0) DB::connection('sales')->rollBack();
 
-        \Illuminate\Support\Facades\Log::error('Sales Return Update Error: ' . $e->getMessage());
+        \Illuminate\Support\Facades\Log::error('Sales Return Update Error: ' . $e->getMessage(), [
+            'exception' => $e::class,
+            'file' => $e->getFile(),
+            'line' => $e->getLine(),
+        ]);
 
         return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
     }
@@ -27371,11 +27382,15 @@ Route::post('/admin/sales/sales-return/delete/{id}', function (Request $request,
         ]);
 
         return response()->json(['success' => true, 'message' => 'Sales return deleted successfully']);
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
         if (DB::connection('ledger')->transactionLevel() > 0) DB::connection('ledger')->rollBack();
         if (DB::connection('sales')->transactionLevel() > 0) DB::connection('sales')->rollBack();
 
-        \Illuminate\Support\Facades\Log::error('Sales Return Delete Error: ' . $e->getMessage());
+        \Illuminate\Support\Facades\Log::error('Sales Return Delete Error: ' . $e->getMessage(), [
+            'exception' => $e::class,
+            'file' => $e->getFile(),
+            'line' => $e->getLine(),
+        ]);
 
         return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
     }

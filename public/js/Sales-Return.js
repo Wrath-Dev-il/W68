@@ -963,6 +963,16 @@ window.switchReviewTab = function(invNo, tabBtn) {
     if (target) target.classList.remove('hidden');
 };
 
+async function parseSalesReturnJsonResponse(res) {
+    const raw = await res.text();
+    try {
+        return raw ? JSON.parse(raw) : {};
+    } catch (e) {
+        const snippet = raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
+        throw new Error(`Server returned HTTP ${res.status} (${snippet || 'invalid JSON response'}).`);
+    }
+}
+
 window.finalizeReturn = async function() {
     const returns = [];
     
@@ -1048,11 +1058,12 @@ window.finalizeReturn = async function() {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || window.csrfToken
             },
             body: JSON.stringify({ returns })
         });
-        const r = await res.json();
+        const r = await parseSalesReturnJsonResponse(res);
         if (r.success) {
             toggleModal('add-return-modal', false);
             toggleModal('return-success-modal', true);
@@ -1063,7 +1074,7 @@ window.finalizeReturn = async function() {
         }
     } catch (e) {
         console.error('Finalize error:', e);
-        alert('An unexpected error occurred while processing the return.');
+        alert('Finalize failed: ' + (e.message || 'An unexpected error occurred while processing the return.'));
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalText;
@@ -1373,11 +1384,12 @@ window.submitEditReturn = async function() {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
+                'Accept': 'application/json',
                 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || window.csrfToken
             },
             body: JSON.stringify({ items, remarks })
         });
-        const r = await res.json();
+        const r = await parseSalesReturnJsonResponse(res);
         if (r.success) {
             toggleModal('edit-return-modal', false);
             toggleModal('edit-return-success-modal', true);
@@ -1388,7 +1400,7 @@ window.submitEditReturn = async function() {
         }
     } catch (e) {
         console.error('Update error:', e);
-        alert('An unexpected error occurred while updating the return.');
+        alert('Update failed: ' + (e.message || 'An unexpected error occurred while updating the return.'));
     } finally {
         if (saveBtn) {
             saveBtn.disabled = false;
@@ -1465,10 +1477,11 @@ window.submitDeleteReturn = async function() {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
+                'Accept': 'application/json',
                 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || window.csrfToken
             }
         });
-        const r = await res.json();
+        const r = await parseSalesReturnJsonResponse(res);
         if (r.success) {
             toggleModal('delete-return-confirm-modal', false);
             toggleModal('delete-return-success-modal', true);
@@ -1479,7 +1492,7 @@ window.submitDeleteReturn = async function() {
         }
     } catch (e) {
         console.error('Delete error:', e);
-        alert('An unexpected error occurred while deleting the return.');
+        alert('Delete failed: ' + (e.message || 'An unexpected error occurred while deleting the return.'));
     } finally {
         if (btn) {
             btn.disabled = false;
